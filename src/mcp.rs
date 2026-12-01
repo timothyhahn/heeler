@@ -121,6 +121,14 @@ pub struct CloseTabRequest {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CloseWorkspaceRequest {
+    pub session: String,
+    /// Exact native workspace ID. Closes all tabs and agents in that workspace.
+    pub workspace_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct InspectRequest {
     pub session: String,
     pub pane_id: String,
@@ -424,6 +432,28 @@ impl Heeler {
                 "tab close cancelled; an issued native close may have taken effect; inspect before retrying"
             )),
             result = self.herdr.close_tab(&request.session, &request.tab_id) => result,
+        })
+    }
+
+    #[tool(
+        description = "Close one explicitly authorized local workspace and all its tabs/agents, including its last tab. Inspect its contents and obtain human authorization for the whole workspace first. Never infers focus or closes a group. Focus may change; errors or cancellation may follow an issued close. Inspect before retrying; never automatically retry.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false
+        )
+    )]
+    async fn workspace_close(
+        &self,
+        Parameters(request): Parameters<CloseWorkspaceRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        output(tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => Err(anyhow::anyhow!(
+                "workspace close cancelled; an issued native close may have taken effect; inspect before retrying"
+            )),
+            result = self.herdr.close_workspace(&request.session, &request.workspace_id) => result,
         })
     }
 
@@ -752,6 +782,22 @@ mod tests {
             let mut extra = request.clone();
             extra[field] = true.into();
             assert!(serde_json::from_value::<CloseTabRequest>(extra).is_err());
+        }
+    }
+
+    #[test]
+    fn workspace_close_requires_exact_scope_without_group_or_force_options() {
+        let request = json!({"session": "default", "workspace_id": "w2"});
+        assert!(serde_json::from_value::<CloseWorkspaceRequest>(request.clone()).is_ok());
+        for field in ["session", "workspace_id"] {
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<CloseWorkspaceRequest>(missing).is_err());
+        }
+        for field in ["group", "force", "current", "tab_id"] {
+            let mut extra = request.clone();
+            extra[field] = true.into();
+            assert!(serde_json::from_value::<CloseWorkspaceRequest>(extra).is_err());
         }
     }
 

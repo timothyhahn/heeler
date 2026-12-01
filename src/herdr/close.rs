@@ -1,5 +1,5 @@
 use super::{Herdr, TabInfo, WorkspaceInfo, decode};
-use crate::model::validate_tab_id;
+use crate::model::{validate_tab_id, validate_workspace_id};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -8,6 +8,14 @@ use std::time::Duration;
 pub struct ClosedTab {
     pub session: String,
     pub tab_id: String,
+    /// Native acknowledgement, not independent verification of process exit.
+    pub acknowledged: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ClosedWorkspace {
+    pub session: String,
+    pub workspace_id: String,
     /// Native acknowledgement, not independent verification of process exit.
     pub acknowledged: bool,
 }
@@ -31,6 +39,45 @@ enum CloseResult {
 }
 
 impl Herdr {
+    /// Close the explicitly requested workspace, never its group or an inferred target.
+    pub async fn close_workspace(
+        &self,
+        session: &str,
+        workspace_id: &str,
+    ) -> Result<ClosedWorkspace> {
+        validate_workspace_id(workspace_id)?;
+        let value = self
+            .session_json(
+                session,
+                vec!["workspace".into(), "get".into(), workspace_id.into()],
+                Duration::from_secs(5),
+                false,
+            )
+            .await?;
+        let WorkspaceResult::WorkspaceInfo { workspace } =
+            decode(value).context("invalid workspace preflight response")?;
+        ensure!(
+            workspace.workspace_id == workspace_id,
+            "workspace preflight does not match the requested target"
+        );
+        let value = self
+            .session_json(
+                session,
+                vec!["workspace".into(), "close".into(), workspace_id.into()],
+                Duration::from_secs(5),
+                true,
+            )
+            .await?;
+        let CloseResult::Ok {} = decode(value).context(
+            "invalid close acknowledgement; close may have taken effect; inspect before retrying",
+        )?;
+        Ok(ClosedWorkspace {
+            session: session.into(),
+            workspace_id: workspace_id.into(),
+            acknowledged: true,
+        })
+    }
+
     /// Destructive, never retried. Preflights cannot prevent concurrent topology changes.
     pub async fn close_tab(&self, session: &str, tab_id: &str) -> Result<ClosedTab> {
         validate_tab_id(tab_id)?;
@@ -110,7 +157,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("herdr");
         let script = format!(
-            "#!/bin/sh\nprintf x >> \"$0.calls\"\ntest \"$#\" = 4 && test \"$1\" = '--session=work.test' || exit 9\ncase \"$2 $3 $4\" in\n 'tab get w1:t1') {tab};;\n 'workspace get w1') {workspace};;\n 'tab close w1:t1') {close};;\n *) exit 9;;\nesac\n"
+            "#!/bin/sh\nprintf x >> \"$0.calls\"\ntest \"$#\" = 4 && test \"$1\" = '--session=work.test' || exit 9\ncase \"$2 $3 $4\" in\n 'tab get w1:t1') {tab};;\n 'workspace get w1') {workspace};;\n 'tab close w1:t1'|'workspace close w1') {close};;\n *) exit 9;;\nesac\n"
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -119,6 +166,82 @@ mod tests {
 
     fn emit(value: &Value) -> String {
         format!("printf '%s' '{value}'")
+    }
+
+    #[tokio::test]
+    async fn workspace_close_accepts_the_last_tab_and_uses_exact_non_group_scope() {
+        let (_, mut workspace) = responses();
+        workspace["result"]["workspace"]["tab_count"] = 1.into();
+        let (dir, herdr) = fake(
+            "exit 99",
+            &emit(&workspace),
+            "printf '%s' '{\"result\":{\"type\":\"ok\"}}'",
+        );
+        let receipt = herdr.close_workspace("work.test", "w1").await.unwrap();
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({"session": "work.test", "workspace_id": "w1", "acknowledged": true})
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("herdr.calls")).unwrap(),
+            b"xx"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_close_validates_inputs_and_preflight_before_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = Herdr::new(dir.path().join("missing-herdr"));
+        for id in ["", "--help", "w1:t1", "w1:p1", "w1 --group", "w1/other"] {
+            assert!(
+                missing
+                    .close_workspace("work.test", id)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ID")
+            );
+        }
+        assert!(
+            missing
+                .close_workspace("../bad", "w1")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("session")
+        );
+        let (_, mut wrong) = responses();
+        wrong["result"]["workspace"]["workspace_id"] = "w9".into();
+        for response in [
+            emit(&wrong),
+            "printf not-json".into(),
+            "printf 'not found' >&2; exit 1".into(),
+        ] {
+            let (dir, herdr) = fake("exit 99", &response, "exit 99");
+            assert!(herdr.close_workspace("work.test", "w1").await.is_err());
+            assert_eq!(std::fs::read(dir.path().join("herdr.calls")).unwrap(), b"x");
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_close_preserves_issued_uncertainty_without_retry() {
+        let (_, workspace) = responses();
+        for response in [
+            "printf denied >&2; exit 1",
+            "printf not-json",
+            "printf '%s' '{\"result\":{\"type\":\"ok\",\"workspace_id\":\"w9\"}}'",
+        ] {
+            let (dir, herdr) = fake("exit 99", &emit(&workspace), response);
+            let error = format!(
+                "{:#}",
+                herdr.close_workspace("work.test", "w1").await.unwrap_err()
+            );
+            assert!(error.contains("inspect before retrying"), "{error}");
+            assert_eq!(
+                std::fs::read(dir.path().join("herdr.calls")).unwrap(),
+                b"xx"
+            );
+        }
     }
 
     #[tokio::test]

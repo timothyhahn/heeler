@@ -347,6 +347,46 @@ if (area, command) in [("workspace", "get"), ("tab", "get")]:
     overrides = state.get(area + "_get_overrides", [])
     reply(area + "_info", **{area: {**item, **(overrides.pop(0) if overrides else {})}})
 
+if (area, command) == ("workspace", "close"):
+    if len(args) != 3:
+        fail("Close requires exactly one workspace ID; group close is not supported by this fixture")
+    workspace_id = args[2]
+    if not any(w["workspace_id"] == workspace_id for w in snapshot["workspaces"]):
+        fail("workspace not found")
+    if state.pop("close_failure", False):
+        fail("native close denied")
+    error = state.pop("close_error", None)
+    if error is not None:
+        save()
+        print(json.dumps({"error": error}))
+        sys.exit(0)
+    removed_panes = {p["pane_id"] for p in snapshot["panes"] if p["workspace_id"] == workspace_id}
+    removed_tabs = {t["tab_id"] for t in snapshot["tabs"] if t["workspace_id"] == workspace_id}
+    snapshot["workspaces"] = [w for w in snapshot["workspaces"] if w["workspace_id"] != workspace_id]
+    snapshot["tabs"] = [t for t in snapshot["tabs"] if t["tab_id"] not in removed_tabs]
+    snapshot["panes"] = [p for p in snapshot["panes"] if p["pane_id"] not in removed_panes]
+    snapshot["agents"] = [a for a in snapshot["agents"] if a["pane_id"] not in removed_panes]
+    snapshot["layouts"] = [layout for layout in snapshot["layouts"] if layout["tab_id"] not in removed_tabs]
+    if snapshot["focused_workspace_id"] == workspace_id:
+        tab = next(iter(snapshot["tabs"]), None)
+        pane = next((p for p in snapshot["panes"] if tab and p["tab_id"] == tab["tab_id"]), None)
+        snapshot.update(focused_workspace_id=tab["workspace_id"] if tab else None,
+                        focused_tab_id=tab["tab_id"] if tab else None,
+                        focused_pane_id=pane["pane_id"] if pane else None)
+        for collection, key, focus_key in [("workspaces", "workspace_id", "focused_workspace_id"),
+                                           ("tabs", "tab_id", "focused_tab_id"), ("panes", "pane_id", "focused_pane_id")]:
+            for item in snapshot[collection]:
+                item["focused"] = item[key] == snapshot[focus_key]
+        for agent in snapshot["agents"]:
+            agent["focused"] = agent["pane_id"] == snapshot["focused_pane_id"]
+    dispatch_gate("workspace_close")
+    override = state.pop("close_response", None)
+    if override is not None:
+        save()
+        print(json.dumps(override))
+        sys.exit(0)
+    reply("ok")
+
 if (area, command) == ("tab", "close"):
     if len(args) != 3:
         fail("Close requires exactly one native tab ID")

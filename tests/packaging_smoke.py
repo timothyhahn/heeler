@@ -298,7 +298,7 @@ def check_default_mcp(binary, root, env):
         instructions = client.initialized["instructions"]
         assert "does not authorize" in instructions and "export lead" in instructions
         assert "Read the project's" not in instructions and "# You are the lead" not in instructions
-        assert len(client.call("tools/list", {})["tools"]) == 21
+        assert len(client.call("tools/list", {})["tools"]) == 22
         assert structured(client.tool("workstream_list"))["workstreams"] == []
         assert structured(client.tool("session_snapshot", {"session": "default"}))["snapshot"]["version"] == "0.9.5"
     finally:

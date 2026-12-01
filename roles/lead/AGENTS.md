@@ -167,7 +167,9 @@ It irreversibly terminates the tab's contents, not just its label; closing an ag
 is not evidence that its work succeeded. Never infer a close target from focus.
 The tool refuses an observed last tab because native Herdr would close its
 workspace (and can refuse restoration/worktree-group closure). Never bypass a
-native refusal or widen the request to a workspace close. Preflights are not
+native refusal or widen a tab-only request. Use `workspace_close` when the human
+has explicitly authorized closing the whole inspected workspace, including its
+last tab and all agents. It does not close a workspace group. Preflights are not
 atomic: don't close during concurrent topology changes, which could turn the
 target into a last tab after inspection. Focus may necessarily change. Cancellation
 cannot undo an issued close; errors can follow side effects. Inspect before any

@@ -233,14 +233,15 @@ def check_named_inventory(client, root):
     assert structured(client.tool("workstream_list"))["workstreams"] == remembered
 
 
-def check_tab_close(binary, tool):
-    schema = tool["inputSchema"]
-    assert set(schema["required"]) == {"session", "tab_id"}
-    assert schema["additionalProperties"] is False
-    assert all(schema["properties"][field]["type"] == "string" for field in ["session", "tab_id"])
-    annotations = tool["annotations"]
-    assert annotations["readOnlyHint"] is False and annotations["destructiveHint"] is True
-    assert annotations["idempotentHint"] is False
+def check_close(binary, tools):
+    for name, id_key in [("tab_close", "tab_id"), ("workspace_close", "workspace_id")]:
+        schema = tools[name]["inputSchema"]
+        assert set(schema["required"]) == {"session", id_key}
+        assert schema["additionalProperties"] is False
+        assert all(schema["properties"][field]["type"] == "string" for field in ["session", id_key])
+        annotations = tools[name]["annotations"]
+        assert annotations["readOnlyHint"] is False and annotations["destructiveHint"] is True
+        assert annotations["idempotentHint"] is False
     snapshot = json.loads((Path(__file__).parent / "fixtures" / "herdr-0.9.5-snapshot.json").read_text())["result"]["snapshot"]
     workspace, tab, pane = snapshot["workspaces"][0], snapshot["tabs"][0], snapshot["panes"][0]
     workspace.update(tab_count=2, pane_count=2)
@@ -250,6 +251,8 @@ def check_tab_close(binary, tool):
     snapshot["workspaces"].append({**workspace, "workspace_id": "w2", "active_tab_id": "w2:t1", "tab_count": 1, "pane_count": 1, "focused": False})
     snapshot["tabs"].append({**tab, "workspace_id": "w2", "tab_id": "w2:t1", "focused": False})
     snapshot["panes"].append({**pane, "workspace_id": "w2", "tab_id": "w2:t1", "pane_id": "w2:p1", "terminal_id": "term_other", "focused": False})
+    snapshot["agents"].append({**snapshot["agents"][0], "workspace_id": "w2", "tab_id": "w2:t1",
+                               "pane_id": "w2:p1", "terminal_id": "term_other", "focused": False})
     with tempfile.TemporaryDirectory(prefix="heeler-close-", dir="/tmp") as directory:
         root = Path(directory)
         state_path = root / "native.json"
@@ -323,31 +326,86 @@ def check_tab_close(binary, tool):
                 if not removed:
                     assert state()["snapshot"] == snapshot
 
-            for operation, calls in [("tab_get", 1), ("workspace_get", 2), ("tab_close", 3)]:
-                with socket.socket(socket.AF_UNIX) as listener:
-                    listener.settimeout(3)
-                    listener.bind(str(root / f"{operation}.sock"))
-                    listener.listen(1)
-                    reset(dispatch_gate={"command": operation, "socket": f"{operation}.sock"})
-                    client.counter += 1
-                    request_id = client.counter
-                    client.send({"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": {
-                        "name": "tab_close", "arguments": {"session": "default", "tab_id": "w1:t2"},
-                    }})
-                    connection, _ = listener.accept()
-                    with connection:
-                        connection.settimeout(2)
-                        assert connection.recv(1) == b"x"
-                        before_cancel = state()
-                        client.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": request_id}})
-                        assert client.call("ping", {}, timeout=2) == {}
-                        # Gated-child EOF proves the future was dropped, not just an early snapshot.
-                        assert connection.recv(1) == b""
-                    assert state() == before_cancel and len(state()["calls"]) == calls
-                    if operation != "tab_close":
-                        assert state()["snapshot"] == snapshot
-                    else:
-                        assert not any(t["tab_id"] == "w1:t2" for t in state()["snapshot"]["tabs"])
+            def close_workspace(workspace_id="w2", session="default"):
+                return client.tool("workspace_close", {"session": session, "workspace_id": workspace_id})
+
+            for target in ["w2", "w1"]:
+                reset()
+                receipt = structured(close_workspace(target))
+                assert receipt == {"session": "default", "workspace_id": target, "acknowledged": True}
+                after = state()
+                assert after["calls"] == [["--session=default", "workspace", "get", target],
+                                          ["--session=default", "workspace", "close", target]]
+                assert {w["workspace_id"] for w in after["snapshot"]["workspaces"]} == {"w1", "w2"} - {target}
+                removed_panes = {p["pane_id"] for p in snapshot["panes"] if p["workspace_id"] == target}
+                assert {a["pane_id"] for a in after["snapshot"]["agents"]} == {a["pane_id"] for a in snapshot["agents"]} - removed_panes
+                for collection in ["tabs", "panes", "agents", "layouts"]:
+                    assert not any(item.get("workspace_id") == target for item in after["snapshot"][collection])
+                if target == "w2":
+                    # The last tab is removed only by explicitly closing its workspace.
+                    for collection in ["workspaces", "tabs", "panes", "agents", "layouts"]:
+                        assert after["snapshot"][collection] == [item for item in snapshot[collection]
+                                                                if item.get("workspace_id") != target]
+                    assert after["snapshot"]["focused_pane_id"] == snapshot["focused_pane_id"]
+                else:
+                    assert after["snapshot"]["focused_workspace_id"] == "w2"
+                    assert [(a["pane_id"], a["focused"]) for a in after["snapshot"]["agents"]] == [("w2:p1", True)]
+
+            reset()
+            for arguments in [{"workspace_id": "w2"}, {"session": "default"},
+                              {"session": "default", "workspace_id": "w2", "group": True}]:
+                assert client.tool("workspace_close", arguments).get("isError")
+            for target in ["", "--help", "w2:t1", "w2:p1", "w2 --group", "w2/other"]:
+                expect_error(close_workspace(target), "ID")
+            expect_error(close_workspace(session="../bad"), "session")
+            assert state().get("calls", []) == []
+            reset(workspace_get_overrides=[{"workspace_id": "w9"}])
+            expect_error(close_workspace(), "match")
+            assert len(state()["calls"]) == 1 and state()["snapshot"] == snapshot
+            reset()
+            expect_error(close_workspace("w99"), "not found")
+            assert len(state()["calls"]) == 1
+            for fields, removed in [({"close_failure": True}, False),
+                                    ({"close_error": {"code": "denied", "message": "denied"}}, False),
+                                    ({"close_response": {"result": {"type": "workspace_closed"}}}, True)]:
+                reset(**fields)
+                expect_error(close_workspace(), "inspect before retrying")
+                assert len(state()["calls"]) == 2
+                assert (not any(w["workspace_id"] == "w2" for w in state()["snapshot"]["workspaces"])) == removed
+
+            for name, arguments, steps in [
+                ("tab_close", {"session": "default", "tab_id": "w1:t2"},
+                 [("tab_get", 1), ("workspace_get", 2), ("tab_close", 3)]),
+                ("workspace_close", {"session": "default", "workspace_id": "w2"},
+                 [("workspace_get", 1), ("workspace_close", 2)]),
+            ]:
+                for operation, calls in steps:
+                    gate = f"{name}-{operation}.sock"
+                    with socket.socket(socket.AF_UNIX) as listener:
+                        listener.settimeout(3)
+                        listener.bind(str(root / gate))
+                        listener.listen(1)
+                        reset(dispatch_gate={"command": operation, "socket": gate})
+                        client.counter += 1
+                        request_id = client.counter
+                        client.send({"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": {
+                            "name": name, "arguments": arguments,
+                        }})
+                        connection, _ = listener.accept()
+                        with connection:
+                            connection.settimeout(2)
+                            assert connection.recv(1) == b"x"
+                            before_cancel = state()
+                            client.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": request_id}})
+                            assert client.call("ping", {}, timeout=2) == {}
+                            assert connection.recv(1) == b""
+                        assert state() == before_cancel and len(state()["calls"]) == calls
+                        if operation != name:
+                            assert state()["snapshot"] == snapshot
+                        elif name == "tab_close":
+                            assert not any(t["tab_id"] == "w1:t2" for t in state()["snapshot"]["tabs"])
+                        else:
+                            assert not any(w["workspace_id"] == "w2" for w in state()["snapshot"]["workspaces"])
         finally:
             client.close()
 
@@ -371,7 +429,7 @@ def main():
                 "caller_context", "session_list", "session_snapshot", "workstream_list",
                 "workstream_save", "workstream_overview", "workstream_get", "workstream_update", "location_open", "agent_inspect",
                 "agent_start", "assignment_send", "assignment_outcome", "agent_prompt", "agent_move", "agent_read", "agent_wait", "agent_focus",
-                "workspace_rename", "tab_rename", "tab_close",
+                "workspace_rename", "tab_rename", "tab_close", "workspace_close",
             }
             assert tools["session_snapshot"]["annotations"]["readOnlyHint"]
             check_renames(client, root, tools)
@@ -409,7 +467,7 @@ def main():
             check_outcomes(client, root, tools, binary)
         finally:
             client.close()
-    check_tab_close(binary, tools["tab_close"])
+    check_close(binary, tools)
     check_prompts(binary, tools["agent_prompt"])
     check_moves(binary, tools["agent_move"])
     print("stdio smoke: discovery, renames/validation/native failures, tab close/isolation/cancellation, named tab inventory/joins/errors, notes/conflicts, overview, restart, lock contention, and shutdown passed")

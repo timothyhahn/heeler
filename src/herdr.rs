@@ -6,7 +6,7 @@ mod renames;
 
 pub(crate) use agents::validate_prompt_text;
 pub use agents::{AgentHandle, AgentTarget, PromptAcknowledgement, ReadSource, StartAgent};
-pub use close::ClosedTab;
+pub use close::{ClosedTab, ClosedWorkspace};
 pub use locations::{Direction, OpenLocation, OpenedLocation};
 pub use moves::{AgentMoveReceipt, MoveReason, NativeLocation};
 pub use renames::{RenamedTab, RenamedWorkspace, TabInfo, WorkspaceInfo};
