@@ -232,6 +232,8 @@ def check_archive(binary, root, lead, skill):
         manifest = data.pop("SHA256SUMS").decode()
         assert manifest == "".join(f"{hashlib.sha256(value).hexdigest()}  {name}\n" for name, value in data.items())
         assert data["roles/lead/AGENTS.md"] == lead and data["skills/heeler-lead/SKILL.md"] == skill
+        for name in ["roles/lead/README.md", "integrations/pi/README.md", "integrations/pi/model-controls.ts"]:
+            assert data[name] == (SOURCE / name).read_bytes()
         assert data["bin/heeler"] == Path(binary).read_bytes()
         extracted = root / "extracted"
         extracted.mkdir()

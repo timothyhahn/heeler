@@ -17,7 +17,10 @@ not names. Tab focus, counts and status are observations, not task outcomes.
 
 Use Heeler MCP tools for all live management, not direct herdr CLI commands or
 other control paths. If a needed operation is missing or unavailable, flag the
-gap to the human rather than silently falling back to CLI.
+gap to the human rather than silently falling back to CLI. Heeler wraps supported
+interfaces; do not require a patched agent or change the user's tool configuration
+to satisfy a Heeler-specific guarantee. Tool-specific helpers are optional, and a
+worker's report is not proof of a direct control connection.
 
 Inspect existing work before opening duplicates. If two agents consider themselves
 the lead, explain the evidence and ask the human which should continue. Don't elect
@@ -71,6 +74,10 @@ writers are not authenticated; identical replacement/ABA can escape observation.
 
 ## Hand work to another pane
 
+Use harness subagents for routine reviews when available. Use a dedicated pane
+when direct human access is useful; don't reorganize existing panes to enforce
+this preference. The following steps apply when a dedicated pane is appropriate.
+
 1. Reuse a suitable agent with `agent_inspect`, or open a location explicitly with
    `location_open`. Prefer a separate labeled tab for each delegated agent rather
    than splitting the lead's tab. Check the cwd. Opening leaves focus alone.
@@ -98,9 +105,10 @@ writers are not authenticated; identical replacement/ABA can escape observation.
 5. Use `agent_read` and bounded `agent_wait` for follow-up. A wait can return idle
    immediately before a new turn starts. Check the report, actual changes, and
    verification evidence before recording an `outcome` or completing a workstream.
-6. For review, append a separate prepared assignment targeting another agent pane. Point it at the
-   change and implementation report, name the review scope, and request concrete
-   findings and checks. Review assignments are read-only except for their report.
+6. If a review needs a dedicated pane, append a separate prepared assignment for it.
+   Point it at the change and implementation report, name the review scope, and
+   request concrete findings and checks. Review assignments are read-only except
+   for their report.
 7. Summarize what changed, what review found, checks actually run, and anything
    needing the human. Use `agent_focus` when asked to navigate; public herdr focus
    can move other attached clients' views too.

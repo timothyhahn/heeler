@@ -7,6 +7,10 @@ interface, not the product. The implementation is Rust.
 
 ## Boundaries
 
+- Heeler wraps supported interfaces; it must not require patched agent cores or
+  dictate how users configure their tools. Keep tool-specific adapters optional.
+  State missing capabilities honestly rather than changing the underlying tool
+  or silently substituting a different action.
 - No remote-machine access, autonomous scheduling, agent election, or workflow engine.
   These are product non-goals, not deferred features.
 - Reuse herdr's sessions, workspaces, tabs, panes, views, and restoration rather

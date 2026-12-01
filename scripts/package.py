@@ -13,7 +13,11 @@ import tarfile
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent.parent
-PAYLOAD = ("bin/heeler", "LICENSE", "README.md", "roles/lead/AGENTS.md", "skills/heeler-lead/SKILL.md")
+PAYLOAD = (
+    "bin/heeler", "LICENSE", "README.md", "roles/lead/AGENTS.md",
+    "roles/lead/README.md", "skills/heeler-lead/SKILL.md",
+    "integrations/pi/README.md", "integrations/pi/model-controls.ts",
+)
 
 
 def regular_bytes(path):
@@ -68,7 +72,10 @@ def build(binary, host, output_dir):
         "LICENSE": regular_bytes(SOURCE / "LICENSE"),
         "README.md": regular_bytes(SOURCE / "README.md"),
         "roles/lead/AGENTS.md": run_binary(binary, "export", "lead"),
+        "roles/lead/README.md": regular_bytes(SOURCE / "roles/lead/README.md"),
         "skills/heeler-lead/SKILL.md": run_binary(binary, "export", "skill"),
+        "integrations/pi/README.md": regular_bytes(SOURCE / "integrations/pi/README.md"),
+        "integrations/pi/model-controls.ts": regular_bytes(SOURCE / "integrations/pi/model-controls.ts"),
     }
     if tuple(payload) != PAYLOAD or len(set(payload)) != len(PAYLOAD):
         raise ValueError("archive allowlist mismatch")
