@@ -1,11 +1,11 @@
 use crate::assignment::{Assignment, Delivery};
 use crate::model::{Record, validate_id};
+use crate::read_task::ReadTask;
 use crate::store::Store;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -43,16 +43,9 @@ struct CompletedRead {
     record: Result<Record>,
 }
 
-// Dropping the request can abort queued work, not an already running filesystem read.
-struct ReadTask(JoinHandle<CompletedRead>);
-impl Drop for ReadTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 fn definition_matches(left: &Assignment, right: &Assignment) -> bool {
     left.id == right.id
+        && left.binding == right.binding
         && left.role == right.role
         && left.target == right.target
         && left.brief == right.brief
@@ -331,7 +324,7 @@ mod tests {
                 "brief" => a.brief.push_str(" changed"),
                 "constraints" => a.constraints.push("changed".into()),
                 "acceptance_criteria" => a.acceptance_criteria.push("changed".into()),
-                _ => a.report_path.push_str(".new"),
+                _ => a.report_path.as_mut().unwrap().push_str(".new"),
             }
             invalid.push(changed);
         }

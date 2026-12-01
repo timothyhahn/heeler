@@ -57,6 +57,8 @@ try {
 	const extensions = loader.getExtensions();
 	assert.deepEqual(extensions.errors, []);
 	assert.ok(!extensions.extensions.some((item) => item.resolvedPath.endsWith("model-controls.ts")));
+	const attention = extensions.extensions.find((item) => item.resolvedPath.endsWith("extensions/heeler-attention.ts"));
+	assert.ok(attention?.tools.has("heeler_attention_watch"), "attention tool is available without enabling a watcher");
 	assert.deepEqual(extensions.runtime.mcpServers.list(), [], "resource discovery must not query herdr");
 	const nativeRoot = join(temporary, "native");
 	const native = join(nativeRoot, "dist/bin/heeler");

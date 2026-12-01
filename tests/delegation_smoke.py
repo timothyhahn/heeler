@@ -226,10 +226,27 @@ def check_loop(client, root):
     assert current["workstream"]["status"] == "active", (
         "idle/done must not complete a workstream"
     )
-    current["workstream"]["assignments"][1]["outcome"] = (
-        "Lead inspected the synthetic review report."
+    structured(
+        client.tool(
+            "workstream_update",
+            {
+                "workstream_id": "feature",
+                "expected_revision": current["revision"],
+                "change": {
+                    "type": "outcomes",
+                    "outcomes": [
+                        {
+                            "assignment_id": "review",
+                            "outcome": {
+                                "type": "set",
+                                "value": "Lead inspected the synthetic review report.",
+                            },
+                        }
+                    ],
+                },
+            },
+        )
     )
-    save(client, current["workstream"], current["revision"])
     return target, reviewer
 
 

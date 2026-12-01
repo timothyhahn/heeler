@@ -27,6 +27,21 @@ enum Command {
         #[arg(value_enum)]
         format: ExportFormat,
     },
+    /// Read durable coordination attention as JSON; no model, pane or report-file access.
+    Attention {
+        #[arg(long, value_enum, default_value = "lead")]
+        audience: AttentionAudience,
+        #[arg(long)]
+        workstream_id: Option<String>,
+        #[arg(long)]
+        assignment_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AttentionAudience {
+    Lead,
+    Worker,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -50,7 +65,7 @@ async fn main() -> Result<()> {
         }
         error.exit()
     });
-    if let Some(Command::Export { format }) = args.command {
+    if let Some(Command::Export { format }) = &args.command {
         let mut output = io::stdout().lock();
         match format {
             ExportFormat::Lead => assets::write_lead(&mut output),
@@ -68,6 +83,27 @@ async fn main() -> Result<()> {
             .context("no local data directory; specify --state-dir")?
             .join("heeler"),
     };
+    if let Some(Command::Attention {
+        audience,
+        workstream_id,
+        assignment_id,
+    }) = args.command
+    {
+        let audience = match audience {
+            AttentionAudience::Lead => heeler::handoff::Audience::Lead,
+            AttentionAudience::Worker => heeler::handoff::Audience::Worker,
+        };
+        let attention = Store::new(state_dir).attention_existing(
+            audience,
+            workstream_id.as_deref(),
+            assignment_id.as_deref(),
+        )?;
+        let mut output = io::stdout().lock();
+        serde_json::to_writer(&mut output, &attention)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        return Ok(());
+    }
     let service = Heeler::new(Store::new(state_dir), Herdr::new(args.herdr_bin))
         .serve(rmcp::transport::stdio())
         .await?;

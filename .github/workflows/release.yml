@@ -2,7 +2,7 @@ name: Prebuilt releases
 
 on:
   push:
-    branches: ['main', 'release/**', 'quality/**']
+    branches: ['main', 'release/**', 'quality/**', 'feature/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -58,7 +58,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --offline --all-targets -- -D warnings
           node tests/pi_typecheck.mjs "$RUNNER_TEMP/pi-sdk/node_modules/@earendil-works/pi-coding-agent"
-          PI_PACKAGE_JSON="$RUNNER_TEMP/pi-sdk/node_modules/@earendil-works/pi-coding-agent/package.json" node --test tests/pi_model_controls.test.mjs
+          PI_PACKAGE_JSON="$RUNNER_TEMP/pi-sdk/node_modules/@earendil-works/pi-coding-agent/package.json" node --test tests/pi_model_controls.test.mjs tests/pi_attention.test.mjs
       - name: Build, check and cold-install the native archive in scratch space
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/heeler-target

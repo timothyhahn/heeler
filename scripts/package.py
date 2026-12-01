@@ -22,12 +22,15 @@ PAYLOAD = (
     "INSTALL.md",
     "package.json",
     "extensions/heeler.ts",
+    "extensions/heeler-attention.ts",
     "roles/lead/AGENTS.md",
     "roles/lead/README.md",
     "skills/heeler-lead/SKILL.md",
     "integrations/pi/README.md",
     "integrations/pi/model-controls.ts",
     "integrations/pi/mcp.ts",
+    "integrations/pi/attention.ts",
+    "integrations/pi/attention-delivery.ts",
 )
 
 

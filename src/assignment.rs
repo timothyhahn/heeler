@@ -1,3 +1,4 @@
+use crate::handoff::Interaction;
 use crate::herdr::{AgentHandle, AgentTarget, Herdr, validate_prompt_text};
 use crate::model::{Record, validate_id};
 use crate::store::Store;
@@ -28,22 +29,38 @@ pub enum Delivery {
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
     pub id: String,
+    /// Opaque handoff identity assigned by Heeler, not an authentication secret.
+    #[serde(default)]
+    pub binding: Option<String>,
     pub role: Role,
     pub target: AgentTarget,
     pub brief: String,
     #[serde(default)]
     pub constraints: Vec<String>,
     pub acceptance_criteria: Vec<String>,
-    /// Absolute local path where the agent should write its report. Heeler does not read it implicitly.
-    pub report_path: String,
+    /// Optional external report path. Omit to publish a managed report through Heeler.
+    #[serde(default)]
+    pub report_path: Option<String>,
     #[serde(default)]
     pub delivery: Delivery,
     pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Interaction::is_empty")]
+    pub interaction: Interaction,
 }
 
 impl Assignment {
     pub fn validate(&self) -> Result<()> {
         validate_id(&self.id)?;
+        if let Some(binding) = &self.binding {
+            ensure!(
+                binding.starts_with("handoff-")
+                    && binding.len() <= 128
+                    && binding
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+                "invalid handoff binding"
+            );
+        }
         self.target.validate()?;
         ensure!(
             !self.brief.trim().is_empty() && self.brief.len() <= 8192 && !self.brief.contains('\0'),
@@ -63,12 +80,21 @@ impl Assignment {
                 "assignment criteria and constraints must contain 1–1024 bytes without NUL"
             );
         }
-        ensure!(
-            Path::new(&self.report_path).is_absolute()
-                && self.report_path.len() <= 4096
-                && !self.report_path.chars().any(char::is_control),
-            "report path must be absolute and contain no control characters"
-        );
+        if let Some(path) = &self.report_path {
+            ensure!(
+                Path::new(path).is_absolute()
+                    && path.len() <= 4096
+                    && !path.chars().any(char::is_control),
+                "report path must be absolute and contain no control characters"
+            );
+        }
+        self.interaction.validate()?;
+        if self.delivery == Delivery::Prepared {
+            ensure!(
+                self.interaction.questions.is_empty() && self.interaction.report.is_none(),
+                "prepared assignments cannot contain worker questions or reports"
+            );
+        }
         if let Some(outcome) = &self.outcome {
             ensure!(outcome.len() <= 8192, "assignment outcome is too large");
         }
@@ -96,7 +122,16 @@ impl Assignment {
         for criterion in &self.acceptance_criteria {
             text.push_str(&format!("- {criterion}\n"));
         }
-        text.push_str(&format!("\n## Report\nWrite a concise report to:\n{}\nInclude changes or findings, checks actually run with results, and unresolved blockers. If blocked, ask for input instead of guessing or approving permission dialogs.\n", self.report_path));
+        if let Some(path) = &self.report_path {
+            text.push_str(&format!(
+                "\n## Report\nWrite a concise report to:\n{path}\n"
+            ));
+        } else {
+            text.push_str(
+                "\n## Report\nPublish a managed report through Heeler's assignment_update tool.\n",
+            );
+        }
+        text.push_str("Include changes or findings, checks actually run with results, and unresolved blockers. If blocked, ask for input instead of guessing or approving permission dialogs.\n");
         text
     }
 }
@@ -122,7 +157,8 @@ pub async fn send(
     validate_id(&workstream_id)?;
     validate_id(&assignment_id)?;
     let read_store = store.clone();
-    let mut record = tokio::task::spawn_blocking(move || read_store.get(&workstream_id)).await??;
+    let read_id = workstream_id.clone();
+    let mut record = tokio::task::spawn_blocking(move || read_store.get(&read_id)).await??;
     ensure!(
         record.revision == expected_revision,
         "revision conflict; reread the workstream before sending"
@@ -138,7 +174,32 @@ pub async fn send(
         assignment.delivery == Delivery::Prepared,
         "assignment is already submitted or uncertain; inspect it instead of resending"
     );
-    let text = assignment.prompt();
+    ensure!(
+        assignment.interaction.resolution.is_none(),
+        "assignment is already closed"
+    );
+    let text = if assignment.report_path.is_none() {
+        format!(
+            "{}\n## Heeler handoff\nWorkstream: {}\nAssignment: {}\nHandoff binding: {}\n\
+         Read assignment_get before publishing. Use assignment_update with the latest \
+         record revision and exact handoff binding above to ask a question (unique ID), read its answer, or publish \
+         the report. These are durable messages, not terminal input. When blocked, \
+         pause that part until the question is answered. If heeler_attention_watch \
+         is available, watch your own handoff/question using the actual store_dir \
+         from attention_list. Otherwise use bounded attention_wait with its cursor. \
+         If this Heeler channel is unavailable, report that gap through your existing \
+         conversation; do not install or reconfigure a channel implicitly.\n",
+            assignment.prompt(),
+            workstream_id,
+            assignment_id,
+            assignment
+                .binding
+                .as_deref()
+                .context("managed handoff has no binding")?
+        )
+    } else {
+        assignment.prompt()
+    };
     validate_prompt_text(&text)?;
     let current = herdr.checked_agent(&assignment.target).await?;
     ensure!(
@@ -189,6 +250,7 @@ mod tests {
     fn assignment() -> Assignment {
         Assignment {
             id: "review".into(),
+            binding: None,
             role: Role::Review,
             target: AgentTarget {
                 session: "default".into(),
@@ -200,12 +262,15 @@ mod tests {
             brief: "Review the change".into(),
             constraints: vec!["Keep the report short".into()],
             acceptance_criteria: vec!["Cite concrete findings".into()],
-            report_path: std::env::temp_dir()
-                .join("example-review.md")
-                .to_string_lossy()
-                .into_owned(),
+            report_path: Some(
+                std::env::temp_dir()
+                    .join("example-review.md")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             delivery: Delivery::Prepared,
             outcome: None,
+            interaction: Interaction::default(),
         }
     }
 
@@ -217,7 +282,7 @@ mod tests {
         assert!(prompt.contains("Do not modify project/source files"));
         assert!(prompt.contains("Writing the requested review report is allowed"));
         assert!(prompt.contains("Cite concrete findings"));
-        assert!(prompt.contains(&assignment.report_path));
+        assert!(prompt.contains(assignment.report_path.as_deref().unwrap()));
     }
 
     #[test]
@@ -286,7 +351,7 @@ mod tests {
     #[test]
     fn rejects_incomplete_and_oversized_handoffs() {
         let mut handoff = assignment();
-        handoff.report_path = "relative/report.md".into();
+        handoff.report_path = Some("relative/report.md".into());
         assert!(handoff.validate().is_err());
         let mut handoff = assignment();
         handoff.acceptance_criteria.clear();

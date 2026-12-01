@@ -1,3 +1,7 @@
+mod handoff;
+
+pub use handoff::{AssignmentListing, AssignmentView};
+
 use crate::memory::WorkstreamChange;
 use crate::model::{Record, Workstream, validate_id};
 use anyhow::{Context, Result, ensure};
@@ -8,7 +12,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -21,7 +25,33 @@ pub struct Store {
 #[serde(deny_unknown_fields)]
 struct Document {
     version: u32,
+    #[serde(default)]
+    revision: u64,
     records: Vec<Record>,
+    #[serde(default)]
+    archives: Vec<ArchiveRef>,
+    #[serde(skip)]
+    legacy_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveRef {
+    workstream_id: String,
+    assignment_id: String,
+    file_name: String,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            version: 3,
+            revision: 0,
+            records: Vec::new(),
+            archives: Vec::new(),
+            legacy_bytes: None,
+        }
+    }
 }
 
 impl Store {
@@ -30,9 +60,23 @@ impl Store {
     }
 
     fn lock(&self) -> Result<File> {
-        create_state_dir(&self.root)?;
+        self.lock_mode(true)
+    }
+
+    fn lock_existing(&self) -> Result<File> {
+        self.lock_mode(false)
+    }
+
+    fn lock_mode(&self, create: bool) -> Result<File> {
+        if create {
+            create_state_dir(&self.root)?;
+        }
         let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
+        options
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -59,10 +103,12 @@ impl Store {
         }
     }
 
-    fn read_locked(&self) -> Result<Vec<Record>> {
+    fn read_locked(&self) -> Result<Document> {
         let file = match File::open(self.root.join("workstreams.json")) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Document::default());
+            }
             Err(error) => return Err(error.into()),
         };
         let mut bytes = Vec::new();
@@ -71,10 +117,10 @@ impl Store {
             bytes.len() as u64 <= MAX_BYTES,
             "workstream store exceeds size limit"
         );
-        let document: Document = serde_json::from_slice(&bytes)
+        let mut document: Document = serde_json::from_slice(&bytes)
             .context("invalid workstream store; original left untouched")?;
         ensure!(
-            matches!(document.version, 1 | 2),
+            matches!(document.version, 1..=3),
             "unsupported workstream store version {}",
             document.version
         );
@@ -86,18 +132,23 @@ impl Store {
                 "invalid or duplicate workstream record"
             );
         }
-        Ok(document.records)
+        document.validate_archives()?;
+        if document.version < 3 {
+            document.legacy_bytes = Some(bytes);
+        }
+        Ok(document)
     }
 
     pub fn list(&self) -> Result<Vec<Record>> {
         let _lock = self.lock()?;
-        self.read_locked()
+        Ok(self.read_locked()?.records)
     }
 
     pub fn get(&self, workstream_id: &str) -> Result<Record> {
         validate_id(workstream_id)?;
         let _lock = self.lock()?;
         self.read_locked()?
+            .records
             .into_iter()
             .find(|record| record.workstream.id == workstream_id)
             .context("workstream not found")
@@ -116,8 +167,9 @@ impl Store {
             "updates require a current nonzero revision"
         );
         let _lock = self.lock()?;
-        let records = self.read_locked()?;
-        let current = records
+        let document = self.read_locked()?;
+        let current = document
+            .records
             .iter()
             .find(|record| record.workstream.id == workstream_id)
             .context("workstream not found")?;
@@ -128,7 +180,7 @@ impl Store {
         let mut workstream = current.workstream.clone();
         change.apply(&mut workstream)?;
         ensure!(workstream != current.workstream, "change has no effect");
-        self.save_locked(records, workstream, expected_revision)
+        self.save_locked(document, workstream, expected_revision)
     }
 
     /// Replace a whole workstream using optimistic concurrency. Zero means create-only.
@@ -140,47 +192,115 @@ impl Store {
 
     fn save_locked(
         &self,
-        mut records: Vec<Record>,
-        workstream: Workstream,
+        mut document: Document,
+        mut workstream: Workstream,
         expected_revision: u64,
     ) -> Result<Record> {
         workstream.validate()?;
-        let position = records
+        document.check_active_ids(&workstream)?;
+        let position = document
+            .records
             .iter()
             .position(|record| record.workstream.id == workstream.id);
-        let actual = position.map_or(0, |index| records[index].revision);
+        let actual = position.map_or(0, |index| document.records[index].revision);
         ensure!(
             actual == expected_revision,
             "revision conflict: expected {expected_revision}, found {actual}; reread and reconcile"
         );
+        let previous = position.map(|index| &document.records[index].workstream);
+        let attention_changed = prepare_handoffs(previous, &mut workstream)?;
         let record = Record {
             revision: actual.checked_add(1).context("revision overflow")?,
             updated_at_unix: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
             workstream,
         };
         if let Some(index) = position {
-            records[index] = record.clone();
+            document.records[index] = record.clone();
         } else {
-            records.push(record.clone());
+            document.records.push(record.clone());
         }
-        ensure!(records.len() <= 256, "workstream limit reached");
-        records.sort_by(|a, b| a.workstream.id.cmp(&b.workstream.id));
-        let bytes = serde_json::to_vec_pretty(&Document {
-            version: 2,
-            records,
-        })?;
+        ensure!(document.records.len() <= 256, "workstream limit reached");
+        document
+            .records
+            .sort_by(|a, b| a.workstream.id.cmp(&b.workstream.id));
+        document.version = 3;
+        if attention_changed {
+            document.revision = document
+                .revision
+                .checked_add(1)
+                .context("attention revision overflow")?;
+        }
+        document.validate_archives()?;
+        self.persist_document(document)?;
+        Ok(record)
+    }
+
+    fn persist_document(&self, mut document: Document) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(&document)?;
         ensure!(
             bytes.len() as u64 <= MAX_BYTES,
             "workstream store exceeds size limit"
         );
+        if let Some(legacy) = document.legacy_bytes.take() {
+            self.backup_legacy(&legacy)?;
+        }
         let mut temporary = tempfile::NamedTempFile::new_in(&self.root)?;
         temporary.write_all(&bytes)?;
         temporary.as_file().sync_all()?;
         temporary.persist(self.root.join("workstreams.json"))?;
         sync_directory(&self.root)
-            .context("notes were replaced but directory sync failed; reread before retrying")?;
-        Ok(record)
+            .context("notes were replaced but directory sync failed; reread before retrying")
     }
+
+    fn backup_legacy(&self, bytes: &[u8]) -> Result<()> {
+        let directory = self.root.join("backups");
+        ensure!(
+            !directory.is_symlink(),
+            "managed backup directory must not be a symlink"
+        );
+        create_state_dir(&directory)?;
+        let mut backup = tempfile::Builder::new()
+            .prefix("before-v3-")
+            .suffix(".json")
+            .tempfile_in(&directory)?;
+        backup.write_all(bytes)?;
+        backup.as_file().sync_all()?;
+        backup.keep()?;
+        sync_directory(&directory).context("legacy backup retained but directory sync failed")
+    }
+}
+
+fn prepare_handoffs(previous: Option<&Workstream>, workstream: &mut Workstream) -> Result<bool> {
+    let old = previous
+        .map(|work| work.assignments.as_slice())
+        .unwrap_or_default();
+    for assignment in &mut workstream.assignments {
+        if let Some(existing) = old.iter().find(|existing| existing.id == assignment.id) {
+            ensure!(
+                assignment.binding == existing.binding,
+                "handoff binding cannot be rewritten"
+            );
+        } else {
+            ensure!(
+                assignment.binding.is_none(),
+                "Heeler assigns bindings for new handoffs; omit the binding on creation"
+            );
+            assignment.binding = Some(format!("handoff-{}", uuid::Uuid::new_v4()));
+        }
+    }
+    Ok(workstream.assignments.iter().any(|assignment| {
+        old.iter()
+            .find(|previous| previous.id == assignment.id)
+            .map_or(!assignment.interaction.is_empty(), |previous| {
+                previous.interaction != assignment.interaction
+            })
+    }) || old.iter().any(|previous| {
+        !previous.interaction.is_empty()
+            && !workstream
+                .assignments
+                .iter()
+                .any(|assignment| assignment.id == previous.id)
+    }))
 }
 
 fn create_state_dir(path: &Path) -> Result<()> {
@@ -423,7 +543,8 @@ mod tests {
         history.outcome = Some("Raw claim\0\u{1b}".into());
         assert!(history.prompt().len() > 32_768);
         work.assignments.push(history.clone());
-        store.save(work, 0).unwrap();
+        let saved = store.save(work, 0).unwrap();
+        history.binding = saved.workstream.assignments[0].binding.clone();
         let before = fs::read(dir.path().join("workstreams.json")).unwrap();
         assert_eq!(
             store.get("release").unwrap().workstream.assignments,
@@ -450,7 +571,7 @@ mod tests {
         work.assignments[0].delivery = Delivery::Submitted;
         work.assignments[1].delivery = Delivery::Uncertain;
         work.assignments[1].outcome = Some("Old outcome".into());
-        store.save(work.clone(), 0).unwrap();
+        let mut work = store.save(work, 0).unwrap().workstream;
         let updated = store
             .update(
                 "release",
@@ -462,7 +583,7 @@ mod tests {
         work.blocker = None;
         assert_eq!(updated.workstream, work);
         assert_eq!(updated.revision, 2);
-        let additions = vec![
+        let mut additions = vec![
             assignment("new-one"),
             assignment("new-two"),
             assignment("new-three"),
@@ -474,6 +595,17 @@ mod tests {
                 change(json!({"type": "append_assignments", "assignments": additions})),
             )
             .unwrap();
+        for added in &mut additions {
+            added.binding = updated
+                .workstream
+                .assignments
+                .iter()
+                .find(|canonical| canonical.id == added.id)
+                .unwrap()
+                .binding
+                .clone();
+            assert!(added.binding.is_some());
+        }
         work.assignments.extend(additions);
         assert_eq!(updated.workstream, work);
         let updated = store.update("release", 3, change(json!({"type": "outcomes", "outcomes": [
@@ -576,8 +708,9 @@ mod tests {
                 original
             );
         }
-        let mut full = sample();
-        full.assignments = (0..16).map(|i| assignment(&format!("old-{i}"))).collect();
+        let mut full = store.get("release").unwrap().workstream;
+        full.assignments
+            .extend((0..15).map(|i| assignment(&format!("old-{i}"))));
         store.save(full, 1).unwrap();
         let original = fs::read(dir.path().join("workstreams.json")).unwrap();
         assert!(
@@ -603,7 +736,7 @@ mod tests {
         let store = Store::new(dir.path().to_owned());
         let mut work = sample();
         work.assignments.push(assignment("history"));
-        store.save(work.clone(), 0).unwrap();
+        let work = store.save(work, 0).unwrap().workstream;
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let handles: Vec<_> = (0..8).map(|index| {
             let store = store.clone();
@@ -652,7 +785,7 @@ mod tests {
         assert!(changed.workstream.assignments.is_empty());
         assert_eq!(store.get("legacy").unwrap().revision, 2);
         let document: Document = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(document.version, 2);
+        assert_eq!(document.version, 3);
     }
 
     #[test]
@@ -662,23 +795,38 @@ mod tests {
         let mut document = Document {
             version: 2,
             records: vec![],
+            ..Document::default()
         };
-        loop {
-            let mut work = sample();
-            work.id = format!("stream-{}", document.records.len());
-            work.purpose = "p".repeat(4096);
-            work.next_action = Some("n".repeat(4096));
-            work.blocker = Some("b".repeat(4096));
-            document.records.push(Record {
-                revision: 1,
-                updated_at_unix: 1,
-                workstream: work,
-            });
-            if serde_json::to_vec_pretty(&document).unwrap().len() as u64 > MAX_BYTES - 1024 {
-                document.records.pop();
-                break;
+        // Fill coarsely, then finely: exercise the byte budget without reaching
+        // the independent 256-workstream or 16-active-assignment limits.
+        for dense in [true, false] {
+            loop {
+                let mut work = sample();
+                work.id = format!("stream-{}", document.records.len());
+                work.purpose = "p".repeat(4096);
+                work.next_action = Some("n".repeat(4096));
+                work.blocker = Some("b".repeat(4096));
+                if dense {
+                    work.assignments = (0..12)
+                        .map(|index| {
+                            let mut assignment = assignment(&format!("old-{index}"));
+                            assignment.brief = "x".repeat(8192);
+                            assignment
+                        })
+                        .collect();
+                }
+                document.records.push(Record {
+                    revision: 1,
+                    updated_at_unix: 1,
+                    workstream: work,
+                });
+                if serde_json::to_vec_pretty(&document).unwrap().len() as u64 > MAX_BYTES - 1024 {
+                    document.records.pop();
+                    break;
+                }
             }
         }
+        assert!(document.records.len() <= 256);
         let original = serde_json::to_vec_pretty(&document).unwrap();
         let path = dir.path().join("workstreams.json");
         fs::write(&path, &original).unwrap();
@@ -744,11 +892,19 @@ mod tests {
         let records = store.list().unwrap();
         assert!(records[0].workstream.assignments.is_empty());
         assert_eq!(fs::read(&path).unwrap(), old);
+        assert!(!dir.path().join("backups").exists());
         let mut changed = records[0].workstream.clone();
         changed.next_action = Some("Draft notes".into());
         store.save(changed, 1).unwrap();
         let upgraded: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(upgraded["version"], 2);
+        assert_eq!(upgraded["version"], 3);
+        let backup = fs::read_dir(dir.path().join("backups"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(backup).unwrap(), old);
         assert_eq!(upgraded["records"][0]["revision"], 2);
         assert_eq!(
             upgraded["records"][0]["workstream"]["next_action"],
@@ -757,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn head_accepted_location_hints_survive_reads_and_version_two_saves() {
+    fn legacy_location_hints_survive_reads_and_current_version_saves() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
         let original = include_bytes!("../tests/fixtures/heeler-v1-location-hints.json");
@@ -772,7 +928,7 @@ mod tests {
         // An unrelated update upgrades the envelope, not the remembered hints.
         store.save(sample(), 0).unwrap();
         let upgraded: Document = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(upgraded.version, 2);
+        assert_eq!(upgraded.version, 3);
         let preserved = upgraded
             .records
             .iter()
@@ -799,7 +955,7 @@ mod tests {
     fn refuses_to_overwrite_corrupt_or_future_data() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
-        for bytes in [b"not json".as_slice(), br#"{"version":3,"records":[]}"#] {
+        for bytes in [b"not json".as_slice(), br#"{"version":4,"records":[]}"#] {
             fs::write(dir.path().join("workstreams.json"), bytes).unwrap();
             assert!(store.save(sample(), 0).is_err());
             assert!(store.get("release").is_err());

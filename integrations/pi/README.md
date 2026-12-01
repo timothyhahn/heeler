@@ -4,6 +4,35 @@ The installed Pi binding connects directly to Heeler's native MCP executable and
 provides the manual `heeler-lead` skill. See [INSTALL.md](../../INSTALL.md) for
 setup and updates.
 
+## Attention in the selected conversation
+
+The package also exposes `heeler_attention_watch`. The selected lead can enable
+it using the actual store directory returned by Heeler's `attention_list` tool.
+It observes durable coordination changes and queues a normal Pi follow-up with
+handoff IDs—not raw report text or a manufactured user message. Delivery waits
+for Pi's public idle state, including compaction and tree navigation. The agent reads
+the handoff before acting. No watcher or model turn starts on installation.
+
+A worker waiting for clarification can watch its own assignment and exact
+question ID. An answer already present is returned immediately; a later answer
+wakes that conversation and stops its one-question watch. Lead watches remain
+active until stopped. File notifications are backed by a five-second read so a
+missed filesystem event does not lose a durable question or result.
+
+Selection is stored in the conversation's tool result. Reload/resume of the same
+session restores it; a fork/new conversation does not inherit ownership. Shutdown
+closes timers and pending readers. A terminal marker paired with its matching
+persisted conversation notice keeps a delivered worker answer or failed watch
+stopped across reload. Fire-and-forget submission alone does not close recovery;
+an undelivered notice remains recoverable from the durable inbox. Observation errors stop the
+watch and are reported; they do not create a replacement channel or retry native
+actions. Explicitly start a new watch to rearm after completion or failure.
+
+This extension is separate from `extensions/heeler.ts`, so an existing MCP
+adapter can keep it while disabling unused automatic MCP registration. Harnesses
+without this adapter can use `attention_list` and bounded `attention_wait`.
+Neither provides unattended scheduling, worker interruption or dialog approval.
+
 ## Optional worker model controls
 
 `model-controls.ts` lets a worker inspect and change its own Pi model when a task

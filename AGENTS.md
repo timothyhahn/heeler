@@ -60,10 +60,17 @@ sequence, with the point of possible side effects apparent in the control flow.
 - Native leaves use `--flag value` and put agent targets first. Legacy parsers
   reject `--flag=value` and bare `--` on get/prompt/read/wait/focus. Only agent
   start uses `--` to separate the launched agent's own arguments.
-- Workstream saves replace a complete record and require its latest revision
-  (`0` for create-only). Never reset corrupt or unsupported state implicitly.
-- Readers accept state versions 1 and 2; saves write version 2. Old workstreams
-  acquire empty assignment lists without modifying their files until a save.
+- Whole-record MCP saves require the latest revision (`0` creates only) and
+  preserve existing handoffs exactly. Use focused changes and explicit archival;
+  internal dispatch may still advance delivery under the same revision lock.
+  Never reset corrupt or unsupported state implicitly.
+- Readers accept state versions 1, 2 and 3; saves write version 3. Legacy reads
+  do not rewrite notes; the first upgrade retains a byte-exact pre-v3 backup.
+  Older Heeler writers must be refreshed before using the new store format.
+- New handoffs have an opaque binding, not an authentication secret. Publications
+  and archival match it to prevent identical slugs in another profile receiving
+  work. Archived IDs are never reused. Archive contents are durable before the
+  index releases an active slot; failed publication may retain an orphan archive.
 - Dispatch records an uncertain attempt before sending. Submission acknowledgement
   isn't completion. A failed final note update must not turn an acknowledged send
   into an error that invites an automatic retry.

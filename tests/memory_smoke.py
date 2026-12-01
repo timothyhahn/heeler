@@ -59,6 +59,10 @@ def check_memory(client, root, tools, binary):
             "outcome": "HISTORY-OUTCOME|" + "o" * 2000 if historical else None,
         }
 
+    notes_path = root / "state" / "workstreams.json"
+    document = json.loads(notes_path.read_text())
+    # Legacy history is an owned on-disk fixture, not a request to fabricate
+    # submitted work through the now-protected public creation API.
     for index in range(9):
         work = {
             "id": f"memory-{index}",
@@ -72,10 +76,10 @@ def check_memory(client, root, tools, binary):
             ],
             "assignments": [assignment(f"review-{number}") for number in range(8)],
         }
-        structured(
-            client.tool("workstream_save", {"workstream": work, "expected_revision": 0})
+        document["records"].append(
+            {"revision": 1, "updated_at_unix": 1, "workstream": work}
         )
-    notes_path = root / "state" / "workstreams.json"
+    notes_path.write_text(json.dumps(document))
     native_path = root / "native.json"
     original = notes_path.read_bytes()
     calls = json.loads(native_path.read_text())["calls"]
@@ -106,6 +110,9 @@ def check_memory(client, root, tools, binary):
                 "role": a["role"],
                 "delivery": a["delivery"],
                 "has_outcome": a["outcome"] is not None,
+                "pending_questions": 0,
+                "has_report": False,
+                "closed": False,
             }
             for a in work.get("assignments", [])
         ]
@@ -234,6 +241,12 @@ def check_memory(client, root, tools, binary):
         current = structured(
             client.tool("workstream_get", {"workstream_id": "memory-0"})
         )["record"]
+        for wanted, actual in zip(
+            expected["assignments"], current["workstream"]["assignments"], strict=True
+        ):
+            if "binding" not in wanted:
+                assert actual["binding"].startswith("handoff-")
+                wanted["binding"] = actual["binding"]
         assert current["workstream"] == expected
         assert result["summary"]["revision"] == current["revision"]
 

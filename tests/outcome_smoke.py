@@ -69,6 +69,29 @@ def check_outcomes(client, root, tools, binary):
             arguments["wait_ms"] = wait
         return c.tool("assignment_outcome", arguments, timeout=5)
 
+    work = copy.deepcopy(record["workstream"])
+
+    def replace_fixture(replacement, revision):
+        # Deliberate out-of-band legacy state, not permission to overwrite
+        # immutable handoffs through the protected public API.
+        with (root / "state/workstreams.lock").open("r+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            document = json.loads(path.read_text())
+            index = next(
+                index
+                for index, row in enumerate(document["records"])
+                if row["workstream"]["id"] == replacement["id"]
+            )
+            assert document["records"][index]["revision"] == revision
+            updated = {
+                "revision": revision + 1,
+                "updated_at_unix": int(time.time()),
+                "workstream": copy.deepcopy(replacement),
+            }
+            document["records"][index] = updated
+            path.write_text(json.dumps(document))
+            return updated
+
     for delivery in ["prepared", "uncertain", "submitted"]:
         for claim in [
             None,
@@ -79,12 +102,7 @@ def check_outcomes(client, root, tools, binary):
             "é" * 4096,
         ]:
             work["assignments"][0].update(delivery=delivery, outcome=claim)
-            record = structured(
-                client.tool(
-                    "workstream_save",
-                    {"workstream": work, "expected_revision": record["revision"]},
-                )
-            )["record"]
+            record = replace_fixture(work, record["revision"])
             before = path.read_bytes()
             observation = structured(read())
             assert observation["result"] == (
@@ -127,12 +145,7 @@ def check_outcomes(client, root, tools, binary):
     assert path.read_bytes() == before
 
     work["assignments"][0]["outcome"] = None
-    record = structured(
-        client.tool(
-            "workstream_save",
-            {"workstream": work, "expected_revision": record["revision"]},
-        )
-    )["record"]
+    record = replace_fixture(work, record["revision"])
     before = path.read_bytes()
     timed = structured(read(30))
     assert (
@@ -187,10 +200,18 @@ def check_outcomes(client, root, tools, binary):
                 changed = copy.deepcopy(current["workstream"])
                 changed["assignments"][0]["brief"] = "Replaced definition"
                 changed["assignments"][0]["outcome"] = "CLAIM complete for replacement"
-                return other.tool(
-                    "workstream_save",
-                    {"workstream": changed, "expected_revision": current["revision"]},
+                expect_error(
+                    other.tool(
+                        "workstream_save",
+                        {
+                            "workstream": changed,
+                            "expected_revision": current["revision"],
+                        },
+                    ),
+                    "cannot remove or rewrite",
                 )
+                replace_fixture(changed, current["revision"])
+                return other.tool("workstream_get", {"workstream_id": "handoff"})
             return other.tool(
                 "workstream_update",
                 {
@@ -296,7 +317,7 @@ def check_outcomes(client, root, tools, binary):
         other.close()
 
     original = path.read_bytes()
-    for corrupt in [b"not-json", b'{"version":3,"records":[]}']:
+    for corrupt in [b"not-json", b'{"version":4,"records":[]}']:
         path.write_bytes(corrupt)
         expect_error(read(60000), "store")
         assert path.read_bytes() == corrupt

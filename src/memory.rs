@@ -25,6 +25,9 @@ pub struct AssignmentHeader {
     pub role: Role,
     pub delivery: Delivery,
     pub has_outcome: bool,
+    pub pending_questions: usize,
+    pub has_report: bool,
+    pub closed: bool,
 }
 
 impl From<&Record> for RecordSummary {
@@ -48,6 +51,9 @@ impl From<&Record> for RecordSummary {
                     role: assignment.role,
                     delivery: assignment.delivery,
                     has_outcome: assignment.outcome.is_some(),
+                    pending_questions: assignment.interaction.pending_questions(),
+                    has_report: assignment.interaction.report.is_some(),
+                    closed: assignment.interaction.resolution.is_some(),
                 })
                 .collect(),
         }
@@ -145,7 +151,9 @@ impl WorkstreamChange {
                 );
                 for assignment in &assignments {
                     ensure!(
-                        assignment.delivery == Delivery::Prepared && assignment.outcome.is_none(),
+                        assignment.delivery == Delivery::Prepared
+                            && assignment.outcome.is_none()
+                            && assignment.interaction.is_empty(),
                         "new assignments must be prepared without an outcome"
                     );
                     assignment.validate()?;

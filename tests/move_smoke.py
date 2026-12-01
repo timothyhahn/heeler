@@ -177,29 +177,33 @@ def check_moves(binary, tool):
                 "delivery": "submitted",
                 "outcome": "Reviewed",
             }
-            saved = structured(
-                client.tool(
-                    "workstream_save",
-                    {
-                        "workstream": {
-                            "id": "feature",
-                            "title": "Feature",
-                            "purpose": "Remember intent",
-                            "status": "active",
-                            "locations": [
-                                {
-                                    "session": "default",
-                                    "workspace_id": "w1",
-                                    "pane_id": "w1:p2",
-                                }
-                            ],
-                            "assignments": [old_assignment],
-                        },
-                        "expected_revision": 0,
-                    },
-                )
-            )["record"]
+            structured(client.tool("workstream_list"))
             notes_path = root / "state/workstreams.json"
+            work = {
+                "id": "feature",
+                "title": "Feature",
+                "purpose": "Remember intent",
+                "status": "active",
+                "locations": [
+                    {"session": "default", "workspace_id": "w1", "pane_id": "w1:p2"}
+                ],
+                "assignments": [old_assignment],
+            }
+            # Existing submitted history is a legacy fixture; public creation
+            # no longer fabricates delivery/outcome state.
+            notes_path.write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "records": [
+                            {"revision": 1, "updated_at_unix": 1, "workstream": work}
+                        ],
+                    }
+                )
+            )
+            saved = structured(
+                client.tool("workstream_get", {"workstream_id": "feature"})
+            )["record"]
             notes = notes_path.read_bytes()
             for kind, status in [
                 ("pi", "working"),

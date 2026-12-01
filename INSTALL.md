@@ -33,7 +33,7 @@ Run `pi install git:github.com/timothyhahn/heeler@TAG`, substituting the same ta
 Use the existing installation scope if present; use `--local` only for a
 project-scoped installation. The repository uses Pi's conventional `extensions/`
 and `skills/` directories, without a dependency manifest or package-install scripts.
-Pi owns the binding and manual lead skill. Its Git
+Pi owns the binding, manual lead skill and opt-in attention tool. Its Git
 package identity stays the same across release tags, preserving resource
 selections instead of replacing a generation-specific local path.
 
@@ -49,7 +49,10 @@ If it does not consume registrations, disable only Heeler's registration
 extension through Pi's per-package resource selections, retain the lead skill
 unless previously disabled, and register the verified `binary` from the native
 installation step as a local stdio server. The agent performs this setup; the
-human does not fill in paths or JSON. Do not install a different MCP client.
+human does not fill in paths or JSON. Retain `extensions/heeler-attention.ts`
+unless the user's selections disable it; this independent extension supplies
+notifications without registering another MCP server. Do not install a different
+MCP client.
 
 An existing file-configured server named `heeler` takes precedence. Preserve its
 scope, options, environment, Heeler arguments (including `--state-dir`) and
@@ -71,8 +74,13 @@ Invoking Pi reload from Heeler is outside v1.
 The human selects `/skill:heeler-lead` in the conversation they want as Lead.
 The skill reads `heeler://lead` through the working MCP connection, using that
 server's canonical instructions without reconstructing child-process settings.
-Installation does not assign that role to workers. Model controls are optional;
-see `integrations/pi/README.md`.
+Installation does not assign that role to workers. The selected lead can enable
+`heeler_attention_watch` using the actual `store_dir` returned by `attention_list`.
+No watcher starts merely because the package is installed. Waiting workers can
+subscribe to their own handoff/question; forks do not inherit a subscription.
+Other harnesses retain the durable inbox and bounded `attention_wait`, without
+claiming automatic wake-up. Model controls are optional; see
+`integrations/pi/README.md`.
 
 ## Update or remove
 
@@ -89,6 +97,20 @@ registered by the existing session. For a separately configured MCP entry,
 refresh its native binary path using the installation check above, then use that
 client's normal activation mechanism. Existing workers are not restarted; do not
 rely on retained old installation paths lasting forever.
+
+### Store-format upgrade
+
+Heeler 0.2.0 reads state versions 1, 2 and 3 and writes version 3. Reads
+leave old notes untouched. The first write retains a byte-exact original under
+the state directory's `backups/` before replacing the notes. Managed reports and
+question/reply history remain associated with the handoff; archival preserves
+that record and frees an active slot. External report files are not copied.
+
+Refresh **all Heeler writers** before using the new format. Older versions reject
+v3 rather than resetting it. Use the harness's normal activation mechanism; do
+not restart conversations or inject reload commands. A backup is not an automatic
+downgrade path: restoring old notes after new work would discard newer history.
+Leave notes, archives and backups alone during removal.
 
 For removal, remove the Git package with `pi remove` in its installed scope,
 remove any separately configured Heeler MCP entry, then run

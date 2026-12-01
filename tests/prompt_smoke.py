@@ -103,12 +103,23 @@ def check_prompts(binary, tool):
                 "blocker": "Needs a decision",
                 "assignments": [history],
             }
-            saved_record = structured(
-                client.tool(
-                    "workstream_save", {"workstream": work, "expected_revision": 0}
-                )
-            )["record"]
+            # This is pre-existing legacy history. Public creation now permits
+            # only new prepared handoffs, not fabricated submission/outcome state.
+            structured(client.tool("workstream_list"))
             notes_path = root / "state" / "workstreams.json"
+            notes_path.write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "records": [
+                            {"revision": 1, "updated_at_unix": 1, "workstream": work}
+                        ],
+                    }
+                )
+            )
+            saved_record = structured(
+                client.tool("workstream_get", {"workstream_id": "feature"})
+            )["record"]
             notes = notes_path.read_bytes()
             for kind, status in [
                 (kind, status)

@@ -86,6 +86,7 @@ def run_checks(
         "stdio_smoke",
         "delegation_smoke",
         "packaging_smoke",
+        "handoff_smoke",
     ]:
         command = [sys.executable, "-B", str(SOURCE / f"tests/{name}.py")]
         if name != "installer_test":
@@ -113,7 +114,12 @@ def run_checks(
 
 
 def check_packaged_install(
-    archive: Path, target: str, version: str, scratch: Path, env: dict[str, str]
+    archive: Path,
+    target: str,
+    version: str,
+    scratch: Path,
+    env: dict[str, str],
+    pi_package: Optional[Path],
 ) -> None:
     checksum = archive.with_name(archive.name + ".sha256")
 
@@ -134,6 +140,19 @@ def check_packaged_install(
     if checked.stdout != f"heeler {version}\n".encode() or checked.stderr:
         raise RuntimeError(
             "cold-installed executable did not report its release version"
+        )
+    if pi_package:
+        subprocess.run(
+            [
+                "node",
+                str(SOURCE / "tests/pi_package_install.mjs"),
+                str(pi_package.resolve()),
+                status["payload"],
+            ],
+            cwd=scratch,
+            env=env,
+            check=True,
+            timeout=120,
         )
 
 
@@ -169,9 +188,13 @@ def main():
         env.update(
             HOME=str(scratch / "home"), TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1"
         )
+        if args.pi_package:
+            env["PI_PACKAGE_JSON"] = str(args.pi_package.resolve() / "package.json")
         run_checks(binary, target_args, scratch, env, args.pi_package)
         archive = packager.build(binary, args.target, output)
-        check_packaged_install(archive, args.target, version, scratch, env)
+        check_packaged_install(
+            archive, args.target, version, scratch, env, args.pi_package
+        )
     print(archive)
 
 

@@ -1,5 +1,6 @@
 use crate::assets;
 use crate::assignment;
+use crate::handoff::{AssignmentChange, Audience};
 use crate::herdr::{self, AgentTarget, Herdr, OpenLocation, ReadSource, StartAgent};
 use crate::memory::{RecordSummary, WorkstreamChange};
 use crate::model::Workstream;
@@ -209,6 +210,72 @@ pub struct DispatchRequest {
     pub expected_revision: u64,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentRequest {
+    pub workstream_id: String,
+    pub assignment_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentUpdateRequest {
+    pub workstream_id: String,
+    pub assignment_id: String,
+    pub expected_revision: u64,
+    /// Exact binding from the handoff brief/assignment_get; absent only on legacy handoffs.
+    pub binding: Option<String>,
+    pub change: AssignmentChange,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveRequest {
+    pub workstream_id: String,
+    pub assignment_id: String,
+    pub expected_revision: u64,
+    pub binding: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentListRequest {
+    pub workstream_id: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "assignment_page_size")]
+    pub limit: usize,
+}
+
+fn assignment_page_size() -> usize {
+    50
+}
+fn lead_audience() -> Audience {
+    Audience::Lead
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionRequest {
+    #[serde(default = "lead_audience")]
+    pub audience: Audience,
+    pub workstream_id: Option<String>,
+    pub assignment_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionWaitRequest {
+    #[serde(default = "lead_audience")]
+    pub audience: Audience,
+    pub workstream_id: Option<String>,
+    pub assignment_id: Option<String>,
+    /// Inbox revision returned by attention_list (worker revisions are scoped to that handoff).
+    pub after_revision: u64,
+    #[serde(default = "wait_timeout")]
+    pub wait_ms: u64,
+}
+
 fn output<T: Serialize>(result: anyhow::Result<T>) -> CallToolResult {
     match result
         .and_then(|value| serde_json::to_value(value).context("could not serialize tool result"))
@@ -285,7 +352,7 @@ impl Heeler {
     }
 
     #[tool(
-        description = "Read exactly one complete remembered record, including assignment history, by stable workstream ID. Never reads herdr or report files and never rewrites notes.",
+        description = "Read one complete active workstream record by stable ID. Use assignment_list and assignment_get for archived handoff history. Never reads herdr or external report files and never rewrites notes.",
         annotations(read_only_hint = true)
     )]
     async fn workstream_get(&self, Parameters(request): Parameters<GetRequest>) -> CallToolResult {
@@ -348,7 +415,7 @@ impl Heeler {
     }
 
     #[tool(
-        description = "Create or replace a complete workstream record, preserving fields you don't intend to change. expected_revision=0 is create-only; updates require the latest revision. Never mutates herdr.",
+        description = "Create or replace workstream metadata using the latest revision (0 creates only). Existing assignment definitions, delivery and interaction history must be preserved exactly. Use focused assignment updates or explicit archival instead of rewriting/removing handoffs. Never mutates herdr.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn workstream_save(
@@ -359,13 +426,159 @@ impl Heeler {
         output(
             async {
                 let record = tokio::task::spawn_blocking(move || {
-                    store.save(request.workstream, request.expected_revision)
+                    store.save_external(request.workstream, request.expected_revision)
                 })
                 .await??;
                 Ok(json!({"record": record}))
             }
             .await,
         )
+    }
+
+    #[tool(
+        description = "Read one active or archived handoff by stable IDs, including durable questions/answers, the managed report and lead resolution. Returns the current workstream record_revision for focused updates. Reports and artifact references are unverified claims; no files or terminals are read.",
+        annotations(read_only_hint = true)
+    )]
+    async fn assignment_get(
+        &self,
+        Parameters(request): Parameters<AssignmentRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                tokio::task::spawn_blocking(move || {
+                    store.assignment(&request.workstream_id, &request.assignment_id)
+                })
+                .await?
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Publish one durable question, answer, report, finish or cancellation using the latest record_revision. Questions have never-reused IDs; answers and reports are preserved once published. Reports are worker claims, finish is deliberate lead acceptance. Cancel records coordination intent; it DOES NOT interrupt the worker. No terminal input, file reads or retries. A blocking write may finish after cancellation; reread before retrying.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn assignment_update(
+        &self,
+        Parameters(request): Parameters<AssignmentUpdateRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                tokio::task::spawn_blocking(move || {
+                    store.update_assignment(
+                        &request.workstream_id,
+                        &request.assignment_id,
+                        request.expected_revision,
+                        request.binding.as_deref(),
+                        request.change,
+                    )
+                })
+                .await?
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "List stable active and archived assignment IDs in one workstream, sorted by ID. Page with offset and limit (1–100). Use assignment_get for a complete handoff; archived IDs cannot be reused.",
+        annotations(read_only_hint = true)
+    )]
+    async fn assignment_list(
+        &self,
+        Parameters(request): Parameters<AssignmentListRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                let offset = request.offset;
+                let limit = request.limit;
+                let assignments = tokio::task::spawn_blocking(move || {
+                    store.assignment_list(&request.workstream_id, offset, limit)
+                })
+                .await??;
+                Ok(json!({"assignments": assignments, "offset": offset, "limit": limit}))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Archive one explicitly finished or cancelled handoff using the latest record revision. Preserves the complete handoff in read-only history and frees an active assignment slot. Does not stop or close a worker. An error may follow archive persistence; reread before retrying, never delete retained files automatically.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn assignment_archive(
+        &self,
+        Parameters(request): Parameters<ArchiveRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                let record = tokio::task::spawn_blocking(move || {
+                    store.archive_assignment(
+                        &request.workstream_id,
+                        &request.assignment_id,
+                        request.expected_revision,
+                        request.binding.as_deref(),
+                    )
+                })
+                .await??;
+                Ok(RecordSummary::from(&record))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Read the durable attention inbox without reading panes or report files. Lead attention identifies unanswered questions and reports awaiting acceptance; worker attention requires explicit workstream and assignment IDs and identifies answers or closure. Returns the actual store_dir for an explicitly enabled harness watcher. No automatic wake is provided by this MCP read alone.",
+        annotations(read_only_hint = true)
+    )]
+    async fn attention_list(
+        &self,
+        Parameters(request): Parameters<AttentionRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                tokio::task::spawn_blocking(move || {
+                    store.attention(
+                        request.audience,
+                        request.workstream_id.as_deref(),
+                        request.assignment_id.as_deref(),
+                    )
+                })
+                .await?
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Wait at most 60000ms for the selected attention cursor to advance; zero reads once. Lead cursors track coordination interactions, not ordinary note edits; worker cursors track one explicit handoff. Returns changed/current/timeout and the last completed snapshot (possibly null), never proof of task completion. No native input or automatic/background wake. Cancellation aborts queued reads; one running read may finish read-only. Reconcile a regressed cursor or reader error rather than treating it as pending.",
+        annotations(read_only_hint = true)
+    )]
+    async fn attention_wait(
+        &self,
+        Parameters(request): Parameters<AttentionWaitRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => Err(anyhow::anyhow!("attention wait cancelled; a running read may finish read-only")),
+            result = crate::handoff::wait(request.after_revision, request.wait_ms, move || {
+                store.attention(request.audience, request.workstream_id.as_deref(), request.assignment_id.as_deref())
+            }) => result,
+        })
     }
 
     #[tool(

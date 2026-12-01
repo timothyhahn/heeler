@@ -16,7 +16,7 @@ interface Plugin {
 }
 
 /** Herdr owns native generations; Pi discovers the active one when a session starts. */
-export async function findBinary(root: string, herdr: string): Promise<string> {
+export async function findBinary(root: string, herdr: string, signal?: AbortSignal): Promise<string> {
 	const bundled = resolve(root, "bin/heeler");
 	if (existsSync(bundled)) {
 		await access(bundled, constants.X_OK);
@@ -26,6 +26,7 @@ export async function findBinary(root: string, herdr: string): Promise<string> {
 	const { stdout } = await run(herdr, ["plugin", "list", "--plugin", "heeler", "--json"], {
 		timeout: 5000,
 		maxBuffer: 64 * 1024,
+		signal,
 	});
 	const response = JSON.parse(stdout) as {
 		result?: { type?: string; plugins?: Plugin[] };

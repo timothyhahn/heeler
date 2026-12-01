@@ -190,7 +190,7 @@ def check_live_assignments(binary):
                     assignment = handoff()
                     assignment[field] = text if field == "brief" else [text]
                     name = f"controls-{case}"
-                    save(client, name, assignment)
+                    saved = save(client, name, assignment)
                     notes = root / "state/workstreams.json"
                     before = notes.read_bytes()
                     native_before = path.read_bytes()
@@ -214,7 +214,8 @@ def check_live_assignments(binary):
                     )["record"]
                     assert (
                         observed["revision"] == 1
-                        and observed["workstream"]["assignments"][0] == assignment
+                        and observed["workstream"]["assignments"][0]
+                        == saved["workstream"]["assignments"][0]
                     )
             # Use actual rendered bytes to calibrate the exact boundary without copying the template.
             assignment = handoff("boundary")
@@ -256,8 +257,17 @@ def check_live_assignments(binary):
             )
             assignment["acceptance_criteria"][-1] += "z"
             assignment["outcome"] = "Raw historical claim\x00\x1b"
-            save(client, "over-boundary", assignment)
+            created = save(client, "over-boundary", {**assignment, "outcome": None})
+            assignment["binding"] = created["workstream"]["assignments"][0]["binding"]
             notes = root / "state/workstreams.json"
+            document = json.loads(notes.read_text())
+            historical = next(
+                row
+                for row in document["records"]
+                if row["workstream"]["id"] == "over-boundary"
+            )
+            historical["workstream"]["assignments"][0] = assignment
+            notes.write_text(json.dumps(document))
             before = notes.read_bytes()
             native_before = path.read_bytes()
             error(
