@@ -1,6 +1,6 @@
 [package]
 name = "heeler"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Local workstream memory and attention for an agent living in herdr"
 publish = false

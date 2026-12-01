@@ -81,6 +81,8 @@ class InstallerTests(unittest.TestCase):
         version = re.search(r'^version = "([^"]+)"$', manifest, re.M)
         assert version is not None
         self.assertEqual(version[1], installer.source_version())
+        self.assertFalse((SOURCE / "package.json").exists(), "Git installation must not require npm")
+        self.assertTrue((SOURCE / "extensions/heeler.ts").is_file())
 
     def test_payload_is_installed_only_inside_new_generation(self):
         result = self.install()
@@ -110,8 +112,8 @@ class InstallerTests(unittest.TestCase):
         notes.write_bytes(b"user notes")
         second = self.root / "another-generation"
         second.mkdir()
-        self.blob, self.checksum = release("0.1.1")
-        result = self.install(second / "dist", "0.1.1")
+        self.blob, self.checksum = release("0.1.2")
+        result = self.install(second / "dist", "0.1.2")
         self.assertNotEqual(first["payload"], result["payload"])
         self.assertEqual(Path(first["binary"]).read_bytes(), original)
         self.assertEqual(notes.read_bytes(), b"user notes")

@@ -232,13 +232,13 @@ def check_archive(binary, root, lead, skill):
         manifest = data.pop("SHA256SUMS").decode()
         assert manifest == "".join(f"{hashlib.sha256(value).hexdigest()}  {name}\n" for name, value in data.items())
         assert data["roles/lead/AGENTS.md"] == lead and data["skills/heeler-lead/SKILL.md"] == skill
-        for name in ["INSTALL.md", "roles/lead/README.md", "integrations/pi/README.md",
+        for name in ["INSTALL.md", "extensions/heeler.ts", "roles/lead/README.md", "integrations/pi/README.md",
                      "integrations/pi/model-controls.ts", "integrations/pi/mcp.ts", "integrations/pi/launch.py"]:
             assert data[name] == (SOURCE / name).read_bytes()
         manifest_package = json.loads(data["package.json"])
         assert manifest_package["name"] == "heeler"
         assert manifest_package["version"] == top.removeprefix("heeler-").removesuffix("-test-host")
-        assert manifest_package["pi"] == {"extensions": ["integrations/pi/mcp.ts"], "skills": ["skills/heeler-lead"]}
+        assert "pi" not in manifest_package  # The bundle uses Pi's conventional extensions/skills directories.
         assert "dependencies" not in manifest_package and "scripts" not in manifest_package
         assert data["bin/heeler"] == Path(binary).read_bytes()
         extracted = root / "extracted"

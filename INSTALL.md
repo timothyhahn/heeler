@@ -30,7 +30,9 @@ Herdr owns the native installation; workstream notes are separate.
 
 Run `pi install git:github.com/timothyhahn/heeler@TAG`, substituting the same tag.
 Use the existing installation scope if present; use `--local` only for a
-project-scoped installation. Pi owns the binding and manual lead skill. Its Git
+project-scoped installation. The repository uses Pi's conventional `extensions/`
+and `skills/` directories, without a dependency manifest or package-install scripts.
+Pi owns the binding and manual lead skill. Its Git
 package identity stays the same across release tags, preserving resource
 selections instead of replacing a generation-specific local path.
 
@@ -75,7 +77,11 @@ see `integrations/pi/README.md`.
 For an update, install the new tag through herdr, then repeat `pi install` with
 the new Git tag in the **same scope**. Do not remove and reinstall the Pi
 package: that discards resource selections. Preserve any existing Heeler MCP
-configuration and per-project overrides. Reconnect through the harness's normal
+configuration and per-project overrides. The registration entrypoint is
+`extensions/heeler.ts`; when upgrading preview 0.1.0, translate any path-specific
+filter for the former `integrations/pi/mcp.ts` entrypoint without changing its
+inclusion/exclusion intent. Empty extension selections stay disabled.
+Reconnect through the harness's normal
 MCP controls or report its normal activation step. Existing workers are not
 restarted. The stable launcher resolves the new native generation on its next
 start; it does not rely on old installation paths remaining forever.
