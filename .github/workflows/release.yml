@@ -2,7 +2,7 @@ name: Prebuilt releases
 
 on:
   push:
-    branches: ['release/**']
+    branches: ['main', 'release/**', 'quality/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -45,8 +45,20 @@ jobs:
           fi
           cargo fetch --locked
           if [ '${{ matrix.target }}' = x86_64-unknown-linux-musl ]; then
-            npm install --prefix "$RUNNER_TEMP/pi-sdk" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.4.0
+            npm install --prefix "$RUNNER_TEMP/pi-sdk" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.4.0 typescript@6.0.3 @types/node@22
           fi
+      - name: Check source quality
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/heeler-target
+        run: |
+          python3 -m pip install --disable-pip-version-check -r requirements-dev.txt
+          ruff format --check .
+          ruff check .
+          cargo fmt --check
+          cargo clippy --locked --offline --all-targets -- -D warnings
+          node tests/pi_typecheck.mjs "$RUNNER_TEMP/pi-sdk/node_modules/@earendil-works/pi-coding-agent"
+          PI_PACKAGE_JSON="$RUNNER_TEMP/pi-sdk/node_modules/@earendil-works/pi-coding-agent/package.json" node --test tests/pi_model_controls.test.mjs
       - name: Build, check and cold-install the native archive in scratch space
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/heeler-target

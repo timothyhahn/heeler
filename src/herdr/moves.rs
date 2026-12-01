@@ -76,20 +76,28 @@ struct MoveResult {
 enum MoveResponse {
     PaneMove { move_result: MoveResult },
 }
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum PaneResponse {
     PaneInfo { pane: Pane },
 }
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WorkspaceResponse {
     WorkspaceInfo { workspace: WorkspaceInfo },
 }
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TabResponse {
     TabInfo { tab: TabInfo },
+}
+
+struct MovePreflight {
+    source: Pane,
+    identity: AgentTarget,
 }
 
 fn check_location(pane: &Pane) -> Result<()> {
@@ -103,6 +111,111 @@ fn check_location(pane: &Pane) -> Result<()> {
         "inconsistent native pane location"
     );
     Ok(())
+}
+
+impl MoveResult {
+    /// Validate the native receipt separately from observing what exists now.
+    fn validate(&self, source: &Pane, workspace_id: &str, label: &str) -> Result<()> {
+        check_location(&self.pane)?;
+        ensure!(
+            self.previous_pane_id == source.pane_id
+                && self.previous_workspace_id == source.workspace_id
+                && self.previous_tab_id == source.tab_id
+                && self.pane.terminal_id == source.terminal_id,
+            "move response source/terminal mismatch"
+        );
+        ensure!(
+            self.target_layout.workspace_id == self.pane.workspace_id
+                && self.target_layout.tab_id == self.pane.tab_id
+                && self.target_layout.focused_pane_id == self.focused_pane_id,
+            "move response target layout mismatch"
+        );
+        validate_pane_id(&self.focused_pane_id)?;
+        ensure!(
+            self.focused_pane_id
+                .starts_with(&format!("{}:p", self.pane.workspace_id)),
+            "move layout focus workspace mismatch"
+        );
+        ensure!(
+            self.created_workspace.is_none(),
+            "unexpected workspace creation"
+        );
+
+        if !self.changed {
+            ensure!(
+                self.reason == Some(MoveReason::ZoomedTab)
+                    && self.created_tab.is_none()
+                    && self.closed_tab_id.is_none()
+                    && self.closed_workspace_id.is_none()
+                    && self.pane.pane_id == source.pane_id
+                    && self.pane.workspace_id == source.workspace_id
+                    && self.pane.tab_id == source.tab_id,
+                "inconsistent native new-tab no-op"
+            );
+            return Ok(());
+        }
+
+        let tab = self
+            .created_tab
+            .as_ref()
+            .context("missing created tab in move response")?;
+        ensure!(
+            self.reason.is_none()
+                && self.pane.workspace_id == workspace_id
+                && self.pane.tab_id != source.tab_id
+                && tab.tab_id == self.pane.tab_id
+                && tab.workspace_id == workspace_id
+                && tab.label.as_deref() == Some(label)
+                && tab.pane_count == 1
+                && tab.number > 0
+                && self.focused_pane_id == self.pane.pane_id,
+            "move response destination/new-tab mismatch"
+        );
+        ensure!(
+            self.closed_tab_id
+                .as_ref()
+                .is_none_or(|id| id == &source.tab_id),
+            "unexpected closed tab"
+        );
+        ensure!(
+            self.closed_workspace_id
+                .as_ref()
+                .is_none_or(|id| id == &source.workspace_id
+                    && workspace_id != source.workspace_id
+                    && self.closed_tab_id.is_some()),
+            "unexpected closed workspace"
+        );
+        Ok(())
+    }
+
+    fn check_pane_readback(&self, pane: &Pane) -> Result<()> {
+        ensure!(
+            pane.terminal_id == self.pane.terminal_id
+                && pane.workspace_id == self.pane.workspace_id
+                && pane.tab_id == self.pane.tab_id,
+            "post-move pane identity/destination changed"
+        );
+        Ok(())
+    }
+
+    fn check_tab_readback(&self, pane: &Pane, tab: &TabInfo, label: &str) -> Result<()> {
+        ensure!(
+            tab.tab_id == pane.tab_id && tab.workspace_id == pane.workspace_id,
+            "post-move tab location mismatch"
+        );
+        if self.changed {
+            ensure!(
+                tab.label.as_deref() == Some(label)
+                    && tab.pane_count == 1
+                    && self
+                        .created_tab
+                        .as_ref()
+                        .is_some_and(|created| created.number == tab.number),
+                "post-move new tab changed"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Herdr {
@@ -125,16 +238,11 @@ impl Herdr {
         Ok(pane)
     }
 
-    /// Transfers an existing worker only; no input, lifecycle policy or remembered-note edits.
-    pub async fn move_agent(
+    async fn preflight_agent_move(
         &self,
         target: &AgentTarget,
         workspace_id: &str,
-        label: &str,
-    ) -> Result<AgentMoveReceipt> {
-        target.validate()?;
-        validate_workspace_id(workspace_id)?;
-        validate_label(label)?;
+    ) -> Result<MovePreflight> {
         let observed = self.checked_agent(target).await?;
         ensure!(
             !observed.agent.launch_pending,
@@ -161,147 +269,102 @@ impl Herdr {
             source.terminal_id == target.terminal_id,
             "source pane terminal changed"
         );
-        // Recheck even a newly observed conversation reference before issuing the move.
+        // Discovery may reveal a conversation reference absent from the supplied target.
         let current = self.checked_agent(&observed.target).await?;
         ensure!(
             !current.agent.launch_pending,
             "agent launch is pending; inspect before moving"
         );
-        async {
-            let value = self
-                .session_json(
-                    &target.session,
-                    vec![
-                        "pane".into(),
-                        "move".into(),
-                        target.pane_id.clone(),
-                        "--new-tab".into(),
-                        "--workspace".into(),
-                        workspace_id.into(),
-                        "--label".into(),
-                        label.into(),
-                        "--no-focus".into(),
-                    ],
-                    Duration::from_secs(10),
-                    true,
-                )
-                .await?;
-            let MoveResponse::PaneMove { move_result: moved } =
-                decode(value).context("invalid native pane move response")?;
-            check_location(&moved.pane)?;
-            ensure!(
-                moved.previous_pane_id == source.pane_id
-                    && moved.previous_workspace_id == source.workspace_id
-                    && moved.previous_tab_id == source.tab_id
-                    && moved.pane.terminal_id == target.terminal_id,
-                "move response source/terminal mismatch"
-            );
-            ensure!(
-                moved.target_layout.workspace_id == moved.pane.workspace_id
-                    && moved.target_layout.tab_id == moved.pane.tab_id
-                    && moved.target_layout.focused_pane_id == moved.focused_pane_id,
-                "move response target layout mismatch"
-            );
-            validate_pane_id(&moved.focused_pane_id)?;
-            ensure!(
-                moved.focused_pane_id.starts_with(&format!("{}:p", moved.pane.workspace_id)),
-                "move layout focus workspace mismatch"
-            );
-            ensure!(moved.created_workspace.is_none(), "unexpected workspace creation");
-            if moved.changed {
-                let tab = moved
-                    .created_tab
-                    .as_ref()
-                    .context("missing created tab in move response")?;
-                ensure!(
-                    moved.reason.is_none()
-                        && moved.pane.workspace_id == workspace_id
-                        && moved.pane.tab_id != source.tab_id
-                        && tab.tab_id == moved.pane.tab_id
-                        && tab.workspace_id == workspace_id
-                        && tab.label.as_deref() == Some(label)
-                        && tab.pane_count == 1
-                        && tab.number > 0
-                        && moved.focused_pane_id == moved.pane.pane_id,
-                    "move response destination/new-tab mismatch"
-                );
-                ensure!(
-                    moved.closed_tab_id.as_ref().is_none_or(|id| id == &source.tab_id),
-                    "unexpected closed tab"
-                );
-                ensure!(
-                    moved.closed_workspace_id.as_ref().is_none_or(|id|
-                        id == &source.workspace_id
-                            && workspace_id != source.workspace_id
-                            && moved.closed_tab_id.is_some()
-                    ),
-                    "unexpected closed workspace"
-                );
-            } else {
-                ensure!(
-                    moved.reason == Some(MoveReason::ZoomedTab)
-                        && moved.created_tab.is_none()
-                        && moved.closed_tab_id.is_none()
-                        && moved.closed_workspace_id.is_none()
-                        && moved.pane.pane_id == source.pane_id
-                        && moved.pane.workspace_id == source.workspace_id
-                        && moved.pane.tab_id == source.tab_id,
-                    "inconsistent native new-tab no-op"
-                );
-            }
-            let pane = self
-                .move_pane_info(&target.session, &moved.pane.pane_id)
-                .await?;
-            ensure!(
-                pane.terminal_id == target.terminal_id
-                    && pane.workspace_id == moved.pane.workspace_id
-                    && pane.tab_id == moved.pane.tab_id,
-                "post-move pane identity/destination changed"
-            );
-            let value = self
-                .session_json(
-                    &target.session,
-                    vec!["tab".into(), "get".into(), pane.tab_id.clone()],
-                    Duration::from_secs(5),
-                    false,
-                )
-                .await?;
-            let TabResponse::TabInfo { tab } =
-                decode(value).context("invalid post-move tab response")?;
-            ensure!(
-                tab.tab_id == pane.tab_id && tab.workspace_id == pane.workspace_id,
-                "post-move tab location mismatch"
-            );
-            if moved.changed {
-                ensure!(
-                    tab.label.as_deref() == Some(label)
-                        && tab.pane_count == 1
-                        && moved.created_tab.as_ref().is_some_and(|created| created.number == tab.number),
-                    "post-move new tab changed"
-                );
-            }
-            let mut expected = current.target;
-            expected.pane_id = pane.pane_id.clone();
-            let fresh = self.checked_agent(&expected).await?;
-            ensure!(!fresh.agent.launch_pending, "post-move agent launch is pending");
-            let mut new_target = target.clone();
-            new_target.pane_id = pane.pane_id.clone();
-            Ok(AgentMoveReceipt {
-                changed: moved.changed,
-                reason: moved.reason,
-                previous_location: NativeLocation::new(&target.session, &source),
-                location: NativeLocation::new(&target.session, &pane),
-                target: new_target,
-                agent: fresh.agent,
-                tab,
-                closed_tab_id: moved.closed_tab_id,
-                closed_workspace_id: moved.closed_workspace_id,
-                no_focus_requested: true,
-                metadata_timing: "post_move_inspection",
-            })
-        }
-        .await
-        .context("agent possibly moved; inspect before retrying; do not retry or recreate locations automatically")
+        Ok(MovePreflight {
+            source,
+            identity: current.target,
+        })
+    }
+
+    /// Transfers an existing worker only; no input, lifecycle policy or remembered-note edits.
+    pub async fn move_agent(
+        &self,
+        target: &AgentTarget,
+        workspace_id: &str,
+        label: &str,
+    ) -> Result<AgentMoveReceipt> {
+        target.validate()?;
+        validate_workspace_id(workspace_id)?;
+        validate_label(label)?;
+        let preflight = self.preflight_agent_move(target, workspace_id).await?;
+        self.execute_agent_move(target, workspace_id, label, preflight)
+            .await
+            .context("agent possibly moved; inspect before retrying; do not retry or recreate locations automatically")
+    }
+
+    /// Every failure in this phase follows an issued mutation and remains uncertain.
+    async fn execute_agent_move(
+        &self,
+        target: &AgentTarget,
+        workspace_id: &str,
+        label: &str,
+        preflight: MovePreflight,
+    ) -> Result<AgentMoveReceipt> {
+        let value = self
+            .session_json(
+                &target.session,
+                vec![
+                    "pane".into(),
+                    "move".into(),
+                    target.pane_id.clone(),
+                    "--new-tab".into(),
+                    "--workspace".into(),
+                    workspace_id.into(),
+                    "--label".into(),
+                    label.into(),
+                    "--no-focus".into(),
+                ],
+                Duration::from_secs(10),
+                true,
+            )
+            .await?;
+        let MoveResponse::PaneMove { move_result: moved } =
+            decode(value).context("invalid native pane move response")?;
+        moved.validate(&preflight.source, workspace_id, label)?;
+
+        let pane = self
+            .move_pane_info(&target.session, &moved.pane.pane_id)
+            .await?;
+        moved.check_pane_readback(&pane)?;
+        let value = self
+            .session_json(
+                &target.session,
+                vec!["tab".into(), "get".into(), pane.tab_id.clone()],
+                Duration::from_secs(5),
+                false,
+            )
+            .await?;
+        let TabResponse::TabInfo { tab } =
+            decode(value).context("invalid post-move tab response")?;
+        moved.check_tab_readback(&pane, &tab, label)?;
+        let mut expected = preflight.identity;
+        expected.pane_id = pane.pane_id.clone();
+        let fresh = self.checked_agent(&expected).await?;
+        ensure!(
+            !fresh.agent.launch_pending,
+            "post-move agent launch is pending"
+        );
+
+        let mut new_target = target.clone();
+        new_target.pane_id = pane.pane_id.clone();
+        Ok(AgentMoveReceipt {
+            changed: moved.changed,
+            reason: moved.reason,
+            previous_location: NativeLocation::new(&target.session, &preflight.source),
+            location: NativeLocation::new(&target.session, &pane),
+            target: new_target,
+            agent: fresh.agent,
+            tab,
+            closed_tab_id: moved.closed_tab_id,
+            closed_workspace_id: moved.closed_workspace_id,
+            no_focus_requested: true,
+            metadata_timing: "post_move_inspection",
+        })
     }
 }
 

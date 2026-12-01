@@ -78,8 +78,9 @@ impl Herdr {
         })
     }
 
-    /// Destructive, never retried. Preflights cannot prevent concurrent topology changes.
-    pub async fn close_tab(&self, session: &str, tab_id: &str) -> Result<ClosedTab> {
+    /// Native last-tab closure widens the operation to its workspace. Refuse that
+    /// topology before issue; this observation cannot lock out concurrent changes.
+    async fn preflight_tab_close(&self, session: &str, tab_id: &str) -> Result<()> {
         validate_tab_id(tab_id)?;
         let workspace_id = tab_id.split_once(":t").context("invalid tab ID")?.0;
         let value = self
@@ -115,6 +116,12 @@ impl Herdr {
             workspace.tab_count > 1,
             "refusing last-tab close: native herdr would close the workspace; no close was sent"
         );
+        Ok(())
+    }
+
+    /// Destructive, never retried. Preflights cannot prevent concurrent topology changes.
+    pub async fn close_tab(&self, session: &str, tab_id: &str) -> Result<ClosedTab> {
+        self.preflight_tab_close(session, tab_id).await?;
         let value = self
             .session_json(
                 session,

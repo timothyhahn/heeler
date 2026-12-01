@@ -1,6 +1,6 @@
 id = "heeler"
 name = "Heeler"
-version = "0.1.1"
+version = "0.1.2"
 min_herdr_version = "0.9.5"
 description = "Workstream memory and native coordination for an ordinary coding-agent lead"
 platforms = ["linux", "macos"]

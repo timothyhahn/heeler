@@ -1,8 +1,15 @@
-# Optional model tools for stock Pi
+# Pi integration
 
-Heeler does not require this extension or a modified Pi build. It uses only Pi's
-public extension APIs; Pi keeps its normal authentication, thinking adjustments
-and model-change hooks.
+The installed Pi binding connects directly to Heeler's native MCP executable and
+provides the manual `heeler-lead` skill. See [INSTALL.md](../../INSTALL.md) for
+setup and updates.
+
+## Optional worker model controls
+
+`model-controls.ts` lets a worker inspect and change its own Pi model when a task
+calls for it. Normal Heeler coordination does not need model switching, so these
+tools are not loaded by the package. They use Pi's public APIs and leave its
+authentication, thinking adjustments and model-change hooks in charge.
 
 To try it for one Pi invocation without saving configuration:
 

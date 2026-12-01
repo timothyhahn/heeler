@@ -1,10 +1,11 @@
 """Stateful local CLI double. Accepts only the native operations used by Heeler."""
+
 import fcntl
 import json
-from pathlib import Path
 import socket
 import sys
 import time
+from pathlib import Path
 from typing import Any, NoReturn
 
 root = Path(__file__).parent
@@ -41,7 +42,12 @@ def usage_error(message) -> NoReturn:
 
 def prompt_error(code, message) -> NoReturn:
     save()
-    print(json.dumps({"id": "cli:agent:prompt", "error": {"code": code, "message": message}}), file=sys.stderr)
+    print(
+        json.dumps(
+            {"id": "cli:agent:prompt", "error": {"code": code, "message": message}}
+        ),
+        file=sys.stderr,
+    )
     sys.exit(1)
 
 
@@ -69,8 +75,18 @@ def options(items):
     for item in items:
         if item == "--no-focus":
             result["no-focus"] = True
-        elif item in {"--label", "--workspace", "--pane", "--direction", "--cwd",
-                      "--kind", "--timeout", "--source", "--lines", "--format"}:
+        elif item in {
+            "--label",
+            "--workspace",
+            "--pane",
+            "--direction",
+            "--cwd",
+            "--kind",
+            "--timeout",
+            "--source",
+            "--lines",
+            "--format",
+        }:
             value = next(items, None)
             if value is None:
                 fail(f"Missing value for {item}")
@@ -100,15 +116,19 @@ def outer_globals(raw):
             index += 2
             continue
         if arg.startswith("--session="):
-            route["session"] = arg[len("--session="):]
+            route["session"] = arg[len("--session=") :]
             index += 1
             continue
         cleaned.append(arg)
         index += 1
     route["after_session"] = cleaned.copy()
     name = route["session"]
-    if name is not None and (not name or len(name.encode()) > 64 or name in {".", ".."}
-                             or not all(c.isascii() and (c.isalnum() or c in ".-_") for c in name)):
+    if name is not None and (
+        not name
+        or len(name.encode()) > 64
+        or name in {".", ".."}
+        or not all(c.isascii() and (c.isalnum() or c in ".-_") for c in name)
+    ):
         usage_error("invalid session name")
     remote = None
     keybindings = "local"
@@ -134,7 +154,7 @@ def outer_globals(raw):
                 value = cleaned[index + 1]
                 index += 2
             else:
-                value = arg[len("--remote="):]
+                value = arg[len("--remote=") :]
                 index += 1
             if not value or value.startswith("-"):
                 usage_error("invalid --remote target")
@@ -149,7 +169,7 @@ def outer_globals(raw):
                 value = cleaned[index + 1]
                 index += 2
             else:
-                value = arg[len("--remote-keybindings="):]
+                value = arg[len("--remote-keybindings=") :]
                 index += 1
             if value not in {"local", "server"}:
                 usage_error("--remote-keybindings must be 'local' or 'server'")
@@ -162,7 +182,12 @@ def outer_globals(raw):
         usage_error("--remote-keybindings requires --remote")
     if remote is None and handoff:
         result.append("--handoff")
-    route.update(after_remote=result.copy(), remote=remote, keybindings=keybindings, handoff=handoff)
+    route.update(
+        after_remote=result.copy(),
+        remote=remote,
+        keybindings=keybindings,
+        handoff=handoff,
+    )
     if remote is not None:
         # This strict local double never connects; prompt commands are not remote launch.
         usage_error("--remote can only be used with the default launch command")
@@ -170,17 +195,21 @@ def outer_globals(raw):
 
 
 args, selected_session = outer_globals(args)
-if args == ["plugin", "list", "--plugin", "heeler", "--json"]:
-    reply("plugin_list", plugins=state.get("plugins", []))
 snapshots = state.get("sessions")
 if snapshots is None:
     snapshots = {"default": state["snapshot"]}
 if args == ["session", "list", "--json"]:
     save()
-    print(json.dumps({"sessions": [
-        {"name": name, "default": name == "default", "running": True}
-        for name in snapshots
-    ]}))
+    print(
+        json.dumps(
+            {
+                "sessions": [
+                    {"name": name, "default": name == "default", "running": True}
+                    for name in snapshots
+                ]
+            }
+        )
+    )
     sys.exit(0)
 selected_session = selected_session or "default"
 if selected_session not in snapshots:
@@ -209,13 +238,32 @@ def public_suffix(value):
 
 def move_layout(tab):
     panes = [p for p in snapshot["panes"] if p["tab_id"] == tab["tab_id"]]
-    focused = next((p["pane_id"] for p in panes if p.get("focused")), panes[0]["pane_id"])
+    focused = next(
+        (p["pane_id"] for p in panes if p.get("focused")), panes[0]["pane_id"]
+    )
     area = {"x": 0, "y": 0, "width": 80, "height": 24}
-    return {"workspace_id": tab["workspace_id"], "tab_id": tab["tab_id"], "zoomed": state.get("move_zoomed", False),
-            "area": area, "focused_pane_id": focused,
-            "panes": [{"pane_id": p["pane_id"], "focused": p["pane_id"] == focused,
-                       "rect": {**area, "x": i * (80 // len(panes)), "width": 80 // len(panes)}} for i, p in enumerate(panes)],
-            "splits": [{"id": "split:0", "direction": "right", "ratio": 0.5, "rect": area}] if len(panes) == 2 else []}
+    return {
+        "workspace_id": tab["workspace_id"],
+        "tab_id": tab["tab_id"],
+        "zoomed": state.get("move_zoomed", False),
+        "area": area,
+        "focused_pane_id": focused,
+        "panes": [
+            {
+                "pane_id": p["pane_id"],
+                "focused": p["pane_id"] == focused,
+                "rect": {
+                    **area,
+                    "x": i * (80 // len(panes)),
+                    "width": 80 // len(panes),
+                },
+            }
+            for i, p in enumerate(panes)
+        ],
+        "splits": [{"id": "split:0", "direction": "right", "ratio": 0.5, "rect": area}]
+        if len(panes) == 2
+        else [],
+    }
 
 
 def move_error(error) -> NoReturn:
@@ -242,37 +290,88 @@ if (area, command) == ("pane", "move"):
     if len(args) < 4 or args[3] != "--new-tab":
         usage_error("Fake supports only the native new-tab destination")
     opts = options(args[4:])
-    if set(opts) - {"workspace", "label", "no-focus"} or "workspace" not in opts or "label" not in opts:
+    if (
+        set(opts) - {"workspace", "label", "no-focus"}
+        or "workspace" not in opts
+        or "label" not in opts
+    ):
         usage_error("New-tab fixture requires explicit workspace/label")
     focus = not opts.get("no-focus", False)
     pane_id = state.get("aliases", {}).get(args[2], args[2])
     pane = next((p for p in snapshot["panes"] if p["pane_id"] == pane_id), None)
     if pane is None:
         move_error({"code": "pane_not_found", "message": "source pane not found"})
-    old_pane, old_workspace, old_tab = pane["pane_id"], pane["workspace_id"], pane["tab_id"]
+    old_pane, old_workspace, old_tab = (
+        pane["pane_id"],
+        pane["workspace_id"],
+        pane["tab_id"],
+    )
     source_tab = next(t for t in snapshot["tabs"] if t["tab_id"] == old_tab)
     layout = move_layout(source_tab)
-    result = {"changed": False, "reason": "zoomed_tab", "previous_pane_id": old_pane,
-              "previous_workspace_id": old_workspace, "previous_tab_id": old_tab, "pane": pane.copy(),
-              "source_layout": layout, "target_layout": layout, "focused_pane_id": layout["focused_pane_id"]}
-    state.setdefault("moves", []).append({"pane_id": args[2], "workspace_id": opts["workspace"], "label": opts["label"], "focus": focus})
+    result = {
+        "changed": False,
+        "reason": "zoomed_tab",
+        "previous_pane_id": old_pane,
+        "previous_workspace_id": old_workspace,
+        "previous_tab_id": old_tab,
+        "pane": pane.copy(),
+        "source_layout": layout,
+        "target_layout": layout,
+        "focused_pane_id": layout["focused_pane_id"],
+    }
+    state.setdefault("moves", []).append(
+        {
+            "pane_id": args[2],
+            "workspace_id": opts["workspace"],
+            "label": opts["label"],
+            "focus": focus,
+        }
+    )
     error = state.pop("move_error_before", None)
     if error is not None:
         move_error(error)
     if not state.get("move_zoomed", False):
-        destination = next((w for w in snapshot["workspaces"] if w["workspace_id"] == opts["workspace"]), None)
+        destination = next(
+            (
+                w
+                for w in snapshot["workspaces"]
+                if w["workspace_id"] == opts["workspace"]
+            ),
+            None,
+        )
         if destination is None:
-            move_error({"code": "workspace_not_found", "message": "destination workspace not found"})
+            move_error(
+                {
+                    "code": "workspace_not_found",
+                    "message": "destination workspace not found",
+                }
+            )
         counters = state.setdefault("move_numbers", {})
         for workspace in snapshot["workspaces"]:
             wid = workspace["workspace_id"]
             if wid not in counters:
-                counters[wid] = {"tab": 1 + max(t["number"] for t in snapshot["tabs"] if t["workspace_id"] == wid),
-                                 "pane": 1 + max(public_number(p["pane_id"].split(":p")[1]) for p in snapshot["panes"] if p["workspace_id"] == wid)}
+                counters[wid] = {
+                    "tab": 1
+                    + max(
+                        t["number"]
+                        for t in snapshot["tabs"]
+                        if t["workspace_id"] == wid
+                    ),
+                    "pane": 1
+                    + max(
+                        public_number(p["pane_id"].split(":p")[1])
+                        for p in snapshot["panes"]
+                        if p["workspace_id"] == wid
+                    ),
+                }
         cross = old_workspace != destination["workspace_id"]
         new_pane = old_pane
         if cross:
-            new_pane = destination["workspace_id"] + ":p" + public_suffix(counters[destination["workspace_id"]]["pane"])
+            new_pane = (
+                destination["workspace_id"]
+                + ":p"
+                + public_suffix(counters[destination["workspace_id"]]["pane"])
+            )
             counters[destination["workspace_id"]]["pane"] += 1
             aliases = state.setdefault("aliases", {})
             for alias, current in list(aliases.items()):
@@ -283,38 +382,96 @@ if (area, command) == ("pane", "move"):
         number = counters[destination["workspace_id"]]["tab"]
         counters[destination["workspace_id"]]["tab"] += 1
         new_tab_id = destination["workspace_id"] + ":t" + public_suffix(number)
-        pane.update(pane_id=new_pane, workspace_id=destination["workspace_id"], tab_id=new_tab_id, focused=False)
+        pane.update(
+            pane_id=new_pane,
+            workspace_id=destination["workspace_id"],
+            tab_id=new_tab_id,
+            focused=False,
+        )
         for agent in snapshot["agents"]:
             if agent["pane_id"] == old_pane:
-                agent.update(pane_id=new_pane, workspace_id=destination["workspace_id"], tab_id=new_tab_id)
+                agent.update(
+                    pane_id=new_pane,
+                    workspace_id=destination["workspace_id"],
+                    tab_id=new_tab_id,
+                )
         remaining = [p for p in snapshot["panes"] if p["tab_id"] == old_tab]
         if not remaining:
             snapshot["tabs"] = [t for t in snapshot["tabs"] if t["tab_id"] != old_tab]
-            snapshot["layouts"] = [l for l in snapshot["layouts"] if l["tab_id"] != old_tab]
+            snapshot["layouts"] = [
+                layout for layout in snapshot["layouts"] if layout["tab_id"] != old_tab
+            ]
             result["closed_tab_id"] = old_tab
         else:
             source_tab["pane_count"] = len(remaining)
-        if cross and not any(t["workspace_id"] == old_workspace for t in snapshot["tabs"]):
-            snapshot["workspaces"] = [w for w in snapshot["workspaces"] if w["workspace_id"] != old_workspace]
+        if cross and not any(
+            t["workspace_id"] == old_workspace for t in snapshot["tabs"]
+        ):
+            snapshot["workspaces"] = [
+                w for w in snapshot["workspaces"] if w["workspace_id"] != old_workspace
+            ]
             result["closed_workspace_id"] = old_workspace
-        new_tab = {"tab_id": new_tab_id, "workspace_id": destination["workspace_id"], "number": number,
-                   "label": opts["label"], "focused": False, "pane_count": 1, "agent_status": pane["agent_status"]}
+        new_tab = {
+            "tab_id": new_tab_id,
+            "workspace_id": destination["workspace_id"],
+            "number": number,
+            "label": opts["label"],
+            "focused": False,
+            "pane_count": 1,
+            "agent_status": pane["agent_status"],
+        }
         snapshot["tabs"].append(new_tab)
         for workspace in snapshot["workspaces"]:
-            tabs = [t for t in snapshot["tabs"] if t["workspace_id"] == workspace["workspace_id"]]
+            tabs = [
+                t
+                for t in snapshot["tabs"]
+                if t["workspace_id"] == workspace["workspace_id"]
+            ]
             workspace["tab_count"] = len(tabs)
-            workspace["pane_count"] = sum(p["workspace_id"] == workspace["workspace_id"] for p in snapshot["panes"])
+            workspace["pane_count"] = sum(
+                p["workspace_id"] == workspace["workspace_id"]
+                for p in snapshot["panes"]
+            )
             if workspace.get("active_tab_id") not in {t["tab_id"] for t in tabs}:
                 workspace["active_tab_id"] = tabs[0]["tab_id"]
-        if focus or not any(p["pane_id"] == snapshot["focused_pane_id"] and p["tab_id"] == snapshot["focused_tab_id"] for p in snapshot["panes"]):
-            selected = pane if focus else next((p for p in snapshot["panes"] if p["workspace_id"] == snapshot["focused_workspace_id"]), snapshot["panes"][0])
-            snapshot.update(focused_workspace_id=selected["workspace_id"], focused_tab_id=selected["tab_id"], focused_pane_id=selected["pane_id"])
-        for collection, key, focus_key in [("workspaces", "workspace_id", "focused_workspace_id"), ("tabs", "tab_id", "focused_tab_id"), ("panes", "pane_id", "focused_pane_id")]:
+        if focus or not any(
+            p["pane_id"] == snapshot["focused_pane_id"]
+            and p["tab_id"] == snapshot["focused_tab_id"]
+            for p in snapshot["panes"]
+        ):
+            selected = (
+                pane
+                if focus
+                else next(
+                    (
+                        p
+                        for p in snapshot["panes"]
+                        if p["workspace_id"] == snapshot["focused_workspace_id"]
+                    ),
+                    snapshot["panes"][0],
+                )
+            )
+            snapshot.update(
+                focused_workspace_id=selected["workspace_id"],
+                focused_tab_id=selected["tab_id"],
+                focused_pane_id=selected["pane_id"],
+            )
+        for collection, key, focus_key in [
+            ("workspaces", "workspace_id", "focused_workspace_id"),
+            ("tabs", "tab_id", "focused_tab_id"),
+            ("panes", "pane_id", "focused_pane_id"),
+        ]:
             for item in snapshot[collection]:
                 item["focused"] = item[key] == snapshot[focus_key]
         for agent in snapshot["agents"]:
             agent["focused"] = agent["pane_id"] == snapshot["focused_pane_id"]
-        result.update(changed=True, pane=pane.copy(), created_tab=new_tab.copy(), target_layout=move_layout(new_tab), focused_pane_id=new_pane)
+        result.update(
+            changed=True,
+            pane=pane.copy(),
+            created_tab=new_tab.copy(),
+            target_layout=move_layout(new_tab),
+            focused_pane_id=new_pane,
+        )
         result.pop("reason")
         if remaining:
             result["source_layout"] = move_layout(source_tab)
@@ -325,33 +482,52 @@ if (area, command) == ("pane", "move"):
     if error is not None:
         move_error(error)
     if state.pop("stall_move", False):
-        save(); time.sleep(30)
+        save()
+        time.sleep(30)
     output = state.pop("move_output", None)
     if output is not None:
-        save(); print(output); sys.exit(0)
+        save()
+        print(output)
+        sys.exit(0)
     result.update(state.pop("move_result_overrides", {}))
     response = state.pop("move_response", None)
     save()
-    print(json.dumps(response if response is not None else {"id": "cli:pane:move", "result": {"type": "pane_move", "move_result": result}}))
+    print(
+        json.dumps(
+            response
+            if response is not None
+            else {
+                "id": "cli:pane:move",
+                "result": {"type": "pane_move", "move_result": result},
+            }
+        )
+    )
     sys.exit(0)
 
 if (area, command) in [("workspace", "get"), ("tab", "get")]:
     assert area is not None
     if len(args) != 3:
         fail("Get requires exactly one native ID")
-    item = next((item for item in snapshot[area + "s"] if item[area + "_id"] == args[2]), None)
+    item = next(
+        (item for item in snapshot[area + "s"] if item[area + "_id"] == args[2]), None
+    )
     if item is None:
         fail(f"{area} not found")
     dispatch_gate(area + "_get")
     if area == "workspace":
-        item = {**item, "tab_count": sum(t["workspace_id"] == args[2] for t in snapshot["tabs"]),
-                "pane_count": sum(p["workspace_id"] == args[2] for p in snapshot["panes"])}
+        item = {
+            **item,
+            "tab_count": sum(t["workspace_id"] == args[2] for t in snapshot["tabs"]),
+            "pane_count": sum(p["workspace_id"] == args[2] for p in snapshot["panes"]),
+        }
     overrides = state.get(area + "_get_overrides", [])
     reply(area + "_info", **{area: {**item, **(overrides.pop(0) if overrides else {})}})
 
 if (area, command) == ("workspace", "close"):
     if len(args) != 3:
-        fail("Close requires exactly one workspace ID; group close is not supported by this fixture")
+        fail(
+            "Close requires exactly one workspace ID; group close is not supported by this fixture"
+        )
     workspace_id = args[2]
     if not any(w["workspace_id"] == workspace_id for w in snapshot["workspaces"]):
         fail("workspace not found")
@@ -362,21 +538,40 @@ if (area, command) == ("workspace", "close"):
         save()
         print(json.dumps({"error": error}))
         sys.exit(0)
-    removed_panes = {p["pane_id"] for p in snapshot["panes"] if p["workspace_id"] == workspace_id}
-    removed_tabs = {t["tab_id"] for t in snapshot["tabs"] if t["workspace_id"] == workspace_id}
-    snapshot["workspaces"] = [w for w in snapshot["workspaces"] if w["workspace_id"] != workspace_id]
+    removed_panes = {
+        p["pane_id"] for p in snapshot["panes"] if p["workspace_id"] == workspace_id
+    }
+    removed_tabs = {
+        t["tab_id"] for t in snapshot["tabs"] if t["workspace_id"] == workspace_id
+    }
+    snapshot["workspaces"] = [
+        w for w in snapshot["workspaces"] if w["workspace_id"] != workspace_id
+    ]
     snapshot["tabs"] = [t for t in snapshot["tabs"] if t["tab_id"] not in removed_tabs]
-    snapshot["panes"] = [p for p in snapshot["panes"] if p["pane_id"] not in removed_panes]
-    snapshot["agents"] = [a for a in snapshot["agents"] if a["pane_id"] not in removed_panes]
-    snapshot["layouts"] = [layout for layout in snapshot["layouts"] if layout["tab_id"] not in removed_tabs]
+    snapshot["panes"] = [
+        p for p in snapshot["panes"] if p["pane_id"] not in removed_panes
+    ]
+    snapshot["agents"] = [
+        a for a in snapshot["agents"] if a["pane_id"] not in removed_panes
+    ]
+    snapshot["layouts"] = [
+        layout for layout in snapshot["layouts"] if layout["tab_id"] not in removed_tabs
+    ]
     if snapshot["focused_workspace_id"] == workspace_id:
         tab = next(iter(snapshot["tabs"]), None)
-        pane = next((p for p in snapshot["panes"] if tab and p["tab_id"] == tab["tab_id"]), None)
-        snapshot.update(focused_workspace_id=tab["workspace_id"] if tab else None,
-                        focused_tab_id=tab["tab_id"] if tab else None,
-                        focused_pane_id=pane["pane_id"] if pane else None)
-        for collection, key, focus_key in [("workspaces", "workspace_id", "focused_workspace_id"),
-                                           ("tabs", "tab_id", "focused_tab_id"), ("panes", "pane_id", "focused_pane_id")]:
+        pane = next(
+            (p for p in snapshot["panes"] if tab and p["tab_id"] == tab["tab_id"]), None
+        )
+        snapshot.update(
+            focused_workspace_id=tab["workspace_id"] if tab else None,
+            focused_tab_id=tab["tab_id"] if tab else None,
+            focused_pane_id=pane["pane_id"] if pane else None,
+        )
+        for collection, key, focus_key in [
+            ("workspaces", "workspace_id", "focused_workspace_id"),
+            ("tabs", "tab_id", "focused_tab_id"),
+            ("panes", "pane_id", "focused_pane_id"),
+        ]:
             for item in snapshot[collection]:
                 item["focused"] = item[key] == snapshot[focus_key]
         for agent in snapshot["agents"]:
@@ -404,26 +599,47 @@ if (area, command) == ("tab", "close"):
         print(json.dumps({"error": error}))
         sys.exit(0)
     workspace_id = tab["workspace_id"]
-    workspace = next(w for w in snapshot["workspaces"] if w["workspace_id"] == workspace_id)
+    workspace = next(
+        w for w in snapshot["workspaces"] if w["workspace_id"] == workspace_id
+    )
     removed_panes = {p["pane_id"] for p in snapshot["panes"] if p["tab_id"] == tab_id}
     snapshot["tabs"] = [t for t in snapshot["tabs"] if t["tab_id"] != tab_id]
-    snapshot["panes"] = [p for p in snapshot["panes"] if p["pane_id"] not in removed_panes]
-    snapshot["agents"] = [a for a in snapshot["agents"] if a["pane_id"] not in removed_panes]
-    snapshot["layouts"] = [layout for layout in snapshot["layouts"] if layout["tab_id"] != tab_id]
+    snapshot["panes"] = [
+        p for p in snapshot["panes"] if p["pane_id"] not in removed_panes
+    ]
+    snapshot["agents"] = [
+        a for a in snapshot["agents"] if a["pane_id"] not in removed_panes
+    ]
+    snapshot["layouts"] = [
+        layout for layout in snapshot["layouts"] if layout["tab_id"] != tab_id
+    ]
     remaining = [t for t in snapshot["tabs"] if t["workspace_id"] == workspace_id]
     if remaining:
         workspace["tab_count"] = len(remaining)
-        workspace["pane_count"] = sum(p["workspace_id"] == workspace_id for p in snapshot["panes"])
+        workspace["pane_count"] = sum(
+            p["workspace_id"] == workspace_id for p in snapshot["panes"]
+        )
         if workspace["active_tab_id"] == tab_id:
             workspace["active_tab_id"] = remaining[0]["tab_id"]
     else:
         # Native last-tab close removes its workspace. Heeler must preflight/refuse it.
-        snapshot["workspaces"] = [w for w in snapshot["workspaces"] if w["workspace_id"] != workspace_id]
+        snapshot["workspaces"] = [
+            w for w in snapshot["workspaces"] if w["workspace_id"] != workspace_id
+        ]
     if snapshot["focused_tab_id"] == tab_id:
         next_tab = remaining[0] if remaining else next(iter(snapshot["tabs"]), None)
         snapshot["focused_tab_id"] = next_tab["tab_id"] if next_tab else None
-        snapshot["focused_workspace_id"] = next_tab["workspace_id"] if next_tab else None
-        next_pane = next((p for p in snapshot["panes"] if next_tab and p["tab_id"] == next_tab["tab_id"]), None)
+        snapshot["focused_workspace_id"] = (
+            next_tab["workspace_id"] if next_tab else None
+        )
+        next_pane = next(
+            (
+                p
+                for p in snapshot["panes"]
+                if next_tab and p["tab_id"] == next_tab["tab_id"]
+            ),
+            None,
+        )
         snapshot["focused_pane_id"] = next_pane["pane_id"] if next_pane else None
         for t in snapshot["tabs"]:
             t["focused"] = t["tab_id"] == snapshot["focused_tab_id"]
@@ -450,7 +666,9 @@ if (area, command) in [("workspace", "rename"), ("tab", "rename")]:
         save()
         print(json.dumps({"error": "native rename API denied"}))
         sys.exit(0)
-    item = next((item for item in snapshot[area + "s"] if item[area + "_id"] == native_id), None)
+    item = next(
+        (item for item in snapshot[area + "s"] if item[area + "_id"] == native_id), None
+    )
     if item is None:
         fail(f"{area} not found")
     item["label"] = label
@@ -466,9 +684,16 @@ if (area, command) in [("workspace", "create"), ("tab", "create"), ("pane", "spl
     assert cwd.startswith("/")
     if area == "workspace":
         workspace_id = f"w{len(snapshot['workspaces']) + 1}"
-        workspace = {"workspace_id": workspace_id, "number": len(snapshot["workspaces"]) + 1,
-                     "label": opts["label"], "focused": False, "pane_count": 1, "tab_count": 1,
-                     "active_tab_id": f"{workspace_id}:t1", "agent_status": "idle"}
+        workspace = {
+            "workspace_id": workspace_id,
+            "number": len(snapshot["workspaces"]) + 1,
+            "label": opts["label"],
+            "focused": False,
+            "pane_count": 1,
+            "tab_count": 1,
+            "active_tab_id": f"{workspace_id}:t1",
+            "agent_status": "idle",
+        }
         snapshot["workspaces"].append(workspace)
     elif area == "tab":
         workspace_id = opts["workspace"]
@@ -478,18 +703,36 @@ if (area, command) in [("workspace", "create"), ("tab", "create"), ("pane", "spl
         workspace_id = source["workspace_id"]
         assert opts["direction"] in ["right", "down"]
     number = 1 + sum(p["workspace_id"] == workspace_id for p in snapshot["panes"])
-    tab_number = 1 + sum(t["workspace_id"] == workspace_id for t in snapshot["tabs"]) if area == "tab" else 1
+    tab_number = (
+        1 + sum(t["workspace_id"] == workspace_id for t in snapshot["tabs"])
+        if area == "tab"
+        else 1
+    )
     if area == "pane":
         assert source is not None
         tab_id = source["tab_id"]
     else:
         tab_id = f"{workspace_id}:t{tab_number}"
-    tab = {"tab_id": tab_id, "workspace_id": workspace_id,
-           "number": tab_number, "label": opts.get("label", "Shell"), "focused": False,
-           "pane_count": 1, "agent_status": "idle"}
-    pane = {"pane_id": f"{workspace_id}:p{number}", "terminal_id": f"term_{workspace_id}_{number}",
-            "workspace_id": workspace_id, "tab_id": tab["tab_id"], "focused": False,
-            "agent_status": "idle", "revision": 1, "cwd": cwd, "label": None}
+    tab = {
+        "tab_id": tab_id,
+        "workspace_id": workspace_id,
+        "number": tab_number,
+        "label": opts.get("label", "Shell"),
+        "focused": False,
+        "pane_count": 1,
+        "agent_status": "idle",
+    }
+    pane = {
+        "pane_id": f"{workspace_id}:p{number}",
+        "terminal_id": f"term_{workspace_id}_{number}",
+        "workspace_id": workspace_id,
+        "tab_id": tab["tab_id"],
+        "focused": False,
+        "agent_status": "idle",
+        "revision": 1,
+        "cwd": cwd,
+        "label": None,
+    }
     snapshot["panes"].append(pane)
     if area != "pane":
         snapshot["tabs"].append(tab)
@@ -509,17 +752,31 @@ if command == "start":
     pane = next(p for p in snapshot["panes"] if p["pane_id"] == opts["pane"])
     if any(a["pane_id"] == pane["pane_id"] for a in snapshot["agents"]):
         fail("agent already running")
-    agent = {**pane, "name": name, "agent": opts["kind"],
-             "agent_status": "unknown" if opts["kind"] == "codex" else "idle",
-             "interactive_ready": True, "launch_pending": False,
-             "agent_session": {"source": "herdr:" + opts["kind"], "agent": opts["kind"],
-                               "kind": "id", "value": "session-" + name}}
+    agent = {
+        **pane,
+        "name": name,
+        "agent": opts["kind"],
+        "agent_status": "unknown" if opts["kind"] == "codex" else "idle",
+        "interactive_ready": True,
+        "launch_pending": False,
+        "agent_session": {
+            "source": "herdr:" + opts["kind"],
+            "agent": opts["kind"],
+            "kind": "id",
+            "value": "session-" + name,
+        },
+    }
     snapshot["agents"].append(agent)
-    reply("agent_started", agent={**agent, **state.pop("start_agent_overrides", {})},
-          argv=[opts["kind"], *args[boundary + 1:]])
+    reply(
+        "agent_started",
+        agent={**agent, **state.pop("start_agent_overrides", {})},
+        argv=[opts["kind"], *args[boundary + 1 :]],
+    )
 
 pane_id = args[2]
-assert pane_id.startswith("w"), "agent target must be the first operand, without a -- marker"
+assert pane_id.startswith("w"), (
+    "agent target must be the first operand, without a -- marker"
+)
 if command in ["get", "focus"]:
     assert len(args) == 3
 opts = options(args[3:]) if command in ["wait", "read"] else {}
@@ -537,7 +794,9 @@ if command == "get":
     reply("agent_info", agent={**agent, **(overrides.pop(0) if overrides else {})})
 if command == "prompt":
     if len(args) != 4:
-        usage_error("Prompt requires one target and one literal text value; no modes or extra flags")
+        usage_error(
+            "Prompt requires one target and one literal text value; no modes or extra flags"
+        )
     text = args[3]
     # Native 5bd900d: app/api/agents.rs:140–207 permits working/unknown,
     # unlike Heeler's settled policy. This is terminal submission, not a turn queue.
@@ -545,10 +804,37 @@ if command == "prompt":
         prompt_error("empty_agent_prompt", "agent prompt must not be empty")
     if agent["agent_status"] == "blocked":
         prompt_error("agent_blocked", "agent is blocked and requires interactive input")
-    supported = {"pi", "claude", "codex", "gemini", "cursor", "devin", "agy", "cline", "omp", "mastracode",
-                 "opencode", "copilot", "kimi", "kiro", "droid", "amp", "grok", "hermes", "kilo", "qodercli",
-                 "qwen", "letta", "maki", "muse"}
-    if agent.get("agent") not in supported or agent.get("launch_pending", False) or not agent.get("foreground_matches", True):
+    supported = {
+        "pi",
+        "claude",
+        "codex",
+        "gemini",
+        "cursor",
+        "devin",
+        "agy",
+        "cline",
+        "omp",
+        "mastracode",
+        "opencode",
+        "copilot",
+        "kimi",
+        "kiro",
+        "droid",
+        "amp",
+        "grok",
+        "hermes",
+        "kilo",
+        "qodercli",
+        "qwen",
+        "letta",
+        "maki",
+        "muse",
+    }
+    if (
+        agent.get("agent") not in supported
+        or agent.get("launch_pending", False)
+        or not agent.get("foreground_matches", True)
+    ):
         prompt_error("agent_not_ready", "agent is not ready in the foreground")
     error = state.pop("prompt_error", None)
     if error is not None:
@@ -561,8 +847,14 @@ if command == "prompt":
     if state.get("expect_saved_assignment", False):
         notes = json.loads((root / "state" / "workstreams.json").read_text())
         assignment_id = text.splitlines()[0].split(": ", 1)[1]
-        attempts = [(r, a) for r in notes["records"] for a in r["workstream"].get("assignments", [])
-                    if a["id"] == assignment_id and a["target"]["pane_id"] == pane_id and a["delivery"] == "uncertain"]
+        attempts = [
+            (r, a)
+            for r in notes["records"]
+            for a in r["workstream"].get("assignments", [])
+            if a["id"] == assignment_id
+            and a["target"]["pane_id"] == pane_id
+            and a["delivery"] == "uncertain"
+        ]
         assert attempts, "handoff must be recorded before input"
         prompt["report_path"] = attempts[0][1]["report_path"]
     state.setdefault("prompts", []).append(prompt)
@@ -570,7 +862,9 @@ if command == "prompt":
     if state.pop("fail_prompt", False):
         fail("connection lost after possible submission")
     if state.pop("conflict_after_prompt", False):
-        assert state.get("expect_saved_assignment") and notes is not None and attempts, "conflict fixture requires an assignment expectation"
+        assert (
+            state.get("expect_saved_assignment") and notes is not None and attempts
+        ), "conflict fixture requires an assignment expectation"
         # A competing notes writer wins after the input is acknowledged.
         with (root / "state" / "workstreams.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -584,7 +878,9 @@ if command == "prompt":
     output = state.pop("prompt_output", None)
     if output is not None:
         save()
-        sys.stdout.buffer.write(b"\xff" if output == "invalid_utf8" else output.encode())
+        sys.stdout.buffer.write(
+            b"\xff" if output == "invalid_utf8" else output.encode()
+        )
         sys.exit(0)
     response = state.pop("prompt_response", None)
     if response is not None:
@@ -604,11 +900,18 @@ if command == "wait":
     prompts = [p for p in state.get("prompts", []) if p["pane_id"] == pane_id]
     if prompts and "report_path" in prompts[-1]:
         report = Path(prompts[-1]["report_path"])
-        assert report.is_relative_to(root), "fake agents only write inside the temporary test root"
-        report.write_text("# Synthetic agent report\nNo real code was changed. Checks and agent activity are simulated.\n")
+        assert report.is_relative_to(root), (
+            "fake agents only write inside the temporary test root"
+        )
+        report.write_text(
+            "# Synthetic agent report\nNo real code was changed. Checks and agent activity are simulated.\n"
+        )
     reply("agent_info", agent={**agent, **state.pop("wait_agent_overrides", {})})
 if command == "read":
-    assert opts["format"] == "text" and opts["source"] in ["visible", "recent-unwrapped"]
+    assert opts["format"] == "text" and opts["source"] in [
+        "visible",
+        "recent-unwrapped",
+    ]
     assert 0 < int(opts["lines"]) <= 500
     dispatch_gate("read")
     save()

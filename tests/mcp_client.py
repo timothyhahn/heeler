@@ -1,4 +1,5 @@
 """Shared stdio MCP test client; no scenario imports or live harness configuration."""
+
 import json
 import os
 import selectors
@@ -13,11 +14,20 @@ class Client:
         env.update(HERDR_ENV="1", HERDR_SESSION="default", HERDR_PANE_ID="w9:p1")
         env.update(extra_env or {})
         if args is None:
-            args = ["--state-dir", str(root / "state"), "--herdr-bin", str(root / "herdr")]
+            args = [
+                "--state-dir",
+                str(root / "state"),
+                "--herdr-bin",
+                str(root / "herdr"),
+            ]
         self.stderr = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             [binary, *args],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, env=env, cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.stderr,
+            env=env,
+            cwd=cwd,
         )
         assert self.process.stdin is not None and self.process.stdout is not None
         self.stdin = self.process.stdin
@@ -27,10 +37,14 @@ class Client:
         self.buffer = b""
         self.counter = 0
         try:
-            initialized = self.call("initialize", {
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": {"name": "heeler-smoke", "version": "1"},
-            })
+            initialized = self.call(
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "heeler-smoke", "version": "1"},
+                },
+            )
             assert initialized["serverInfo"]["name"] == "heeler"
             self.initialized = initialized
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -45,7 +59,9 @@ class Client:
     def call(self, method, params, timeout=15):
         self.counter += 1
         request_id = self.counter
-        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        self.send(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+        )
         deadline = time.monotonic() + timeout
         while True:
             while b"\n" in self.buffer:
@@ -55,13 +71,17 @@ class Client:
                     assert "error" not in message, message
                     return message["result"]
             remaining = deadline - time.monotonic()
-            assert remaining > 0 and self.selector.select(remaining), "MCP response timed out"
+            assert remaining > 0 and self.selector.select(remaining), (
+                "MCP response timed out"
+            )
             chunk = os.read(self.stdout.fileno(), 65536)
             assert chunk, "MCP stdout closed before response"
             self.buffer += chunk
 
     def tool(self, name, arguments=None, timeout=15):
-        return self.call("tools/call", {"name": name, "arguments": arguments or {}}, timeout)
+        return self.call(
+            "tools/call", {"name": name, "arguments": arguments or {}}, timeout
+        )
 
     def close(self):
         try:

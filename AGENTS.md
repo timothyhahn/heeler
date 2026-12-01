@@ -36,6 +36,12 @@ Keep descriptive tests beside the code. Comments should explain a constraint or
 non-obvious choice, not narrate the implementation. Keep the README short while
 the project is small; don't turn it into an architecture pitch.
 
+Python is used for release/install tooling and cross-process tests. Keep the
+installer dependency-free and compatible with Python 3.9; run the full test suite
+with Python 3.13. Format and lint all Python with Ruff (`requirements-dev.txt`).
+Keep input validation and wire-response checks separate from the native operation
+sequence, with the point of possible side effects apparent in the control flow.
+
 ## Structure
 
 - `src/model.rs`: durable workstream intent and native location references.
@@ -75,4 +81,11 @@ Run `cargo fmt --check`, `cargo test --locked`, and
 `cargo clippy --locked --all-targets -- -D warnings`.
 After `cargo build --locked`, run `python3 tests/stdio_smoke.py target/debug/heeler`
 and `python3 tests/delegation_smoke.py target/debug/heeler`.
+Run `ruff format --check .` and `ruff check .` for Python. With an existing stock
+Pi package and TypeScript compiler, run `node tests/pi_typecheck.mjs SDK_DIR
+TSC_ENTRYPOINT` to check the integration against real host declarations without
+adding a source dependency manifest. The release runner
+`scripts/build-release.py` builds and checks compiler-returned executables in an
+isolated scratch profile, then packages and cold-installs the archive. Use the
+existing Cargo target directory rather than copying build trees.
 Keep `Cargo.lock` checked in. Never log diagnostic prose to MCP stdout.

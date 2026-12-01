@@ -1,42 +1,53 @@
 #!/usr/bin/env python3
 """Populate a fresh herdr-managed installation with a matching prebuilt payload."""
+
 import argparse
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import subprocess
 import tarfile
+from pathlib import Path
+from typing import Callable, Optional
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
-from package import PAYLOAD, SOURCE, regular_bytes, run_binary
+from package import PAYLOAD, SOURCE, binary_version, regular_bytes
 
 RELEASES = "https://github.com/timothyhahn/heeler/releases/download"
 LIMIT = 128 * 1024 * 1024
 
 
-def source_version():
-    match = re.search(r'^version = "([^"]+)"$', (SOURCE / "Cargo.toml").read_text(), re.M)
+def source_version() -> str:
+    match = re.search(
+        r'^version = "([^"]+)"$', (SOURCE / "Cargo.toml").read_text(), re.M
+    )
     if not match:
         raise ValueError("missing package version in Cargo.toml")
     return match[1]
 
 
-def target(system=None, machine=None):
+def target(system: Optional[str] = None, machine: Optional[str] = None) -> str:
     system = system or platform.system()
     machine = (machine or platform.machine()).lower()
-    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(machine)
+    arch = {
+        "x86_64": "x86_64",
+        "amd64": "x86_64",
+        "aarch64": "aarch64",
+        "arm64": "aarch64",
+    }.get(machine)
     suffix = {"Linux": "unknown-linux-musl", "Darwin": "apple-darwin"}.get(system)
     if not arch or not suffix:
-        raise ValueError(f"no Heeler prebuilt for {system}/{machine}; no source-build fallback")
+        raise ValueError(
+            f"no Heeler prebuilt for {system}/{machine}; no source-build fallback"
+        )
     return f"{arch}-{suffix}"
 
 
-def download(url):
+def download(url: str) -> bytes:
     limit = 512 if url.endswith(".sha256") else LIMIT
     with urlopen(url, timeout=60) as response:
         if urlparse(response.geturl()).scheme != "https":
@@ -47,7 +58,7 @@ def download(url):
     return data
 
 
-def verify_payload(data, version):
+def verify_payload(data: dict[str, bytes], version: str) -> None:
     if set(data) != set((*PAYLOAD, "SHA256SUMS")):
         raise ValueError("incomplete or unexpected release payload")
     manifest = "".join(f"{hashlib.sha256(data[p]).hexdigest()}  {p}\n" for p in PAYLOAD)
@@ -58,9 +69,13 @@ def verify_payload(data, version):
         raise ValueError("Pi package identity/version does not match release")
 
 
-def unpack(archive, checksum, triple, version):
+def unpack(
+    archive: bytes, checksum: bytes, triple: str, version: str
+) -> dict[str, bytes]:
     name = f"heeler-{version}-{triple}.tar.gz"
-    match = re.fullmatch(r"([a-f0-9]{64})  " + re.escape(name) + r"\n?", checksum.decode("ascii"))
+    match = re.fullmatch(
+        r"([a-f0-9]{64})  " + re.escape(name) + r"\n?", checksum.decode("ascii")
+    )
     if not match or match[1] != hashlib.sha256(archive).hexdigest():
         raise ValueError("release archive checksum mismatch")
     top = name.removesuffix(".tar.gz")
@@ -87,7 +102,7 @@ def unpack(archive, checksum, triple, version):
     return data
 
 
-def status(destination, version):
+def status(destination: Path, version: str) -> dict[str, str]:
     if destination.is_symlink() or not destination.is_dir():
         raise ValueError("prebuilt payload is not installed")
     data = {p: regular_bytes(destination / p) for p in (*PAYLOAD, "SHA256SUMS")}
@@ -99,14 +114,23 @@ def status(destination, version):
         "binary": str(destination / "bin/heeler"),
         "payload": str(destination),
         "lead_instructions": str(destination / "roles/lead/AGENTS.md"),
-        "optional_pi_model_tools": str(destination / "integrations/pi/model-controls.ts"),
+        "optional_pi_model_tools": str(
+            destination / "integrations/pi/model-controls.ts"
+        ),
     }
 
 
-def install(destination, triple, fetch=download, version=None):
+def install(
+    destination: Path,
+    triple: str,
+    fetch: Callable[[str], bytes] = download,
+    version: Optional[str] = None,
+) -> dict[str, str]:
     version = version or source_version()
     if destination.exists() or destination.is_symlink():
-        raise ValueError("payload already exists; use --check or install a fresh herdr generation")
+        raise ValueError(
+            "payload already exists; use --check or install a fresh herdr generation"
+        )
     name = f"heeler-{version}-{triple}.tar.gz"
     url = f"{RELEASES}/v{version}/{name}"
     data = unpack(fetch(url), fetch(url + ".sha256"), triple, version)
@@ -125,20 +149,40 @@ def install(destination, triple, fetch=download, version=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--status", action="store_true", help="print installed paths as JSON; no download")
-    mode.add_argument("--check", action="store_true", help="verify the installed payload and static binary version")
+    mode.add_argument(
+        "--status",
+        action="store_true",
+        help="print installed paths as JSON; no download",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the installed payload and static binary version",
+    )
     args = parser.parse_args()
     try:
         version = source_version()
         destination = SOURCE / "dist"
-        result = status(destination, version) if args.status or args.check else install(destination, target())
-        if not args.status:
-            if run_binary(Path(result["binary"]), "--version") != f"heeler {version}\n".encode():
-                raise ValueError("installed executable version mismatch")
+        if args.status or args.check:
+            result = status(destination, version)
+        else:
+            result = install(destination, target())
+        if not args.status and binary_version(Path(result["binary"])) != version:
+            raise ValueError("installed executable version mismatch")
         print(json.dumps(result, indent=2))
-    except (OSError, ValueError, KeyError, UnicodeError, tarfile.TarError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"Heeler installation failed: {error}\n"
-                    "No compiler fallback or automatic retry. Existing installations and workstream notes are unchanged.\n")
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        UnicodeError,
+        tarfile.TarError,
+        subprocess.SubprocessError,
+    ) as error:
+        parser.exit(
+            1,
+            f"Heeler installation failed: {error}\n"
+            "No compiler fallback or automatic retry. Existing installations and workstream notes are unchanged.\n",
+        )
 
 
 if __name__ == "__main__":

@@ -1,94 +1,121 @@
 #!/usr/bin/env python3
 """Package a trusted, already-built host binary. No builds, downloads or installation."""
+
 import argparse
 import hashlib
 import io
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
+from pathlib import Path, PurePosixPath
 
 SOURCE = Path(__file__).resolve().parent.parent
 PAYLOAD = (
-    "bin/heeler", "LICENSE", "README.md", "INSTALL.md", "package.json", "extensions/heeler.ts",
-    "roles/lead/AGENTS.md", "roles/lead/README.md", "skills/heeler-lead/SKILL.md",
-    "integrations/pi/README.md", "integrations/pi/model-controls.ts", "integrations/pi/mcp.ts",
-    "integrations/pi/launch.py",
+    "bin/heeler",
+    "LICENSE",
+    "README.md",
+    "INSTALL.md",
+    "package.json",
+    "extensions/heeler.ts",
+    "roles/lead/AGENTS.md",
+    "roles/lead/README.md",
+    "skills/heeler-lead/SKILL.md",
+    "integrations/pi/README.md",
+    "integrations/pi/model-controls.ts",
+    "integrations/pi/mcp.ts",
 )
 
 
-def regular_bytes(path):
+def regular_bytes(path: Path) -> bytes:
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError(f"not a regular non-symlink input: {path.name}")
     return path.read_bytes()
 
 
-def run_binary(binary, *args):
+def run_binary(binary: Path, *args: str) -> bytes:
     # The maintainer explicitly trusts this executable. Bound time/output; do not inherit MCP state hints.
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HEELER_"))}
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HEELER_"))
+    }
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        result = subprocess.run([str(binary), *args], stdin=subprocess.DEVNULL,
-                                stdout=output, stderr=errors, env=env, timeout=10, check=False)
+        result = subprocess.run(
+            [str(binary), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=errors,
+            env=env,
+            timeout=10,
+            check=False,
+        )
         output.seek(0)
         data = output.read(128 * 1024 + 1)
         errors.seek(0)
         diagnostic = errors.read(4097)
     if result.returncode or diagnostic or len(data) > 128 * 1024:
-        raise ValueError(f"binary command failed or exceeded output bounds: {' '.join(args)}")
+        raise ValueError(
+            f"binary command failed or exceeded output bounds: {' '.join(args)}"
+        )
     return data
 
 
-def safe_name(name):
+def safe_name(name: str) -> str:
     parts = PurePosixPath(name).parts
-    if not parts or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in name.split("/")):
+    if (
+        not parts
+        or name.startswith("/")
+        or "\\" in name
+        or any(p in ("", ".", "..") for p in name.split("/"))
+    ):
         raise ValueError("unsafe archive member name")
     return name
 
 
-def build(binary, host, output_dir):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", host):
-        raise ValueError("host must be a simple host label (not a path)")
-    # Inspect before resolve so an explicitly supplied symlink is refused.
-    binary_bytes = regular_bytes(binary)
-    binary = binary.resolve(strict=True)
-    if not os.access(binary, os.X_OK):
-        raise ValueError("binary must be executable")
-    if not output_dir.is_dir() or output_dir.is_symlink():
-        raise ValueError("output directory must already exist and not be a symlink")
+def binary_version(binary: Path) -> str:
     version_output = run_binary(binary, "--version").decode("utf-8")
-    match = re.fullmatch(r"heeler ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?)\n", version_output)
+    match = re.fullmatch(
+        r"heeler ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?)\n",
+        version_output,
+    )
     if not match:
         raise ValueError("unexpected binary version")
-    top = f"heeler-{match[1]}-{host}"
-    archive_path = output_dir / f"{top}.tar.gz"
-    digest_path = output_dir / f"{top}.tar.gz.sha256"
-    if os.path.lexists(archive_path) or os.path.lexists(digest_path):
-        raise ValueError("artifact or digest already exists; refusing overwrite")
-    pi_manifest = {"name": "heeler", "version": match[1], "private": True, "type": "module"}
-    payload = {
-        "bin/heeler": binary_bytes,
-        "LICENSE": regular_bytes(SOURCE / "LICENSE"),
-        "README.md": regular_bytes(SOURCE / "README.md"),
-        "INSTALL.md": regular_bytes(SOURCE / "INSTALL.md"),
-        "package.json": (json.dumps(pi_manifest, indent=2) + "\n").encode("utf-8"),
-        "extensions/heeler.ts": regular_bytes(SOURCE / "extensions/heeler.ts"),
-        "roles/lead/AGENTS.md": run_binary(binary, "export", "lead"),
-        "roles/lead/README.md": regular_bytes(SOURCE / "roles/lead/README.md"),
-        "skills/heeler-lead/SKILL.md": run_binary(binary, "export", "skill"),
-        "integrations/pi/README.md": regular_bytes(SOURCE / "integrations/pi/README.md"),
-        "integrations/pi/model-controls.ts": regular_bytes(SOURCE / "integrations/pi/model-controls.ts"),
-        "integrations/pi/mcp.ts": regular_bytes(SOURCE / "integrations/pi/mcp.ts"),
-        "integrations/pi/launch.py": regular_bytes(SOURCE / "integrations/pi/launch.py"),
+    return match[1]
+
+
+def release_payload(
+    binary: Path, binary_bytes: bytes, version: str
+) -> dict[str, bytes]:
+    pi_manifest = {
+        "name": "heeler",
+        "version": version,
+        "private": True,
+        "type": "module",
     }
-    if tuple(payload) != PAYLOAD or len(set(payload)) != len(PAYLOAD):
-        raise ValueError("archive allowlist mismatch")
-    manifest = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in payload.items())
+    generated = {
+        "bin/heeler": binary_bytes,
+        "package.json": (json.dumps(pi_manifest, indent=2) + "\n").encode("utf-8"),
+        "roles/lead/AGENTS.md": run_binary(binary, "export", "lead"),
+        "skills/heeler-lead/SKILL.md": run_binary(binary, "export", "skill"),
+    }
+    payload = {
+        name: generated[name] if name in generated else regular_bytes(SOURCE / name)
+        for name in PAYLOAD
+    }
+    manifest = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+        for name, data in payload.items()
+    )
     payload["SHA256SUMS"] = manifest.encode("utf-8")
+    return payload
+
+
+def publish_archive(
+    payload: dict[str, bytes], top: str, archive_path: Path, digest_path: Path
+) -> None:
     # Public names can change owners after creation. Never roll them back, even on failure.
     # Only the private temporary handle is cleaned up; publication is not an atomic pair.
     with tempfile.TemporaryFile() as temporary:
@@ -108,21 +135,59 @@ def build(binary, host, output_dir):
             digest.update(chunk)
         with digest_path.open("x", encoding="utf-8") as output:
             output.write(f"{digest.hexdigest()}  {archive_path.name}\n")
+
+
+def build(binary: Path, host: str, output_dir: Path) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", host):
+        raise ValueError("host must be a simple host label (not a path)")
+    # Inspect before resolve so an explicitly supplied symlink is refused.
+    binary_bytes = regular_bytes(binary)
+    binary = binary.resolve(strict=True)
+    if not os.access(binary, os.X_OK):
+        raise ValueError("binary must be executable")
+    if not output_dir.is_dir() or output_dir.is_symlink():
+        raise ValueError("output directory must already exist and not be a symlink")
+
+    version = binary_version(binary)
+    top = f"heeler-{version}-{host}"
+    archive_path = output_dir / f"{top}.tar.gz"
+    digest_path = output_dir / f"{top}.tar.gz.sha256"
+    if os.path.lexists(archive_path) or os.path.lexists(digest_path):
+        raise ValueError("artifact or digest already exists; refusing overwrite")
+    payload = release_payload(binary, binary_bytes, version)
+    publish_archive(payload, top, archive_path, digest_path)
     return archive_path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True, help="trusted already-built native executable")
-    parser.add_argument("--host", required=True, help="maintainer-supplied host label; not verified target identity")
-    parser.add_argument("--output-dir", type=Path, required=True, help="existing directory; outputs never overwritten")
+    parser.add_argument(
+        "--binary",
+        type=Path,
+        required=True,
+        help="trusted already-built native executable",
+    )
+    parser.add_argument(
+        "--host",
+        required=True,
+        help="maintainer-supplied host label; not verified target identity",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help="existing directory; outputs never overwritten",
+    )
     args = parser.parse_args()
     try:
         print(build(args.binary, args.host, args.output_dir))
     except (OSError, ValueError, UnicodeError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"packaging failed: {error}\n"
-                    "Public archive/digest outputs may be partial or complete; no rollback was attempted. "
-                    "Inspect them manually before recovery; do not retry automatically.\n")
+        parser.exit(
+            1,
+            f"packaging failed: {error}\n"
+            "Public archive/digest outputs may be partial or complete; no rollback was attempted. "
+            "Inspect them manually before recovery; do not retry automatically.\n",
+        )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 // Integration with a supplied stock Pi package; no agent session or model prompt.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -47,7 +47,8 @@ try {
 	assert.equal(realpathSync(resolve(env.PI_CODING_AGENT_DIR, sources[0])), realpathSync(payload));
 
 	// Test-only imports of the installed loader, not a replacement registration API.
-	// Do not create an AgentSession or bind session_start: those activate runtimes.
+	// Do not create an AgentSession or initialize a runtime. Only Heeler's own
+	// captured startup callback is exercised below, against an owned fake registry.
 	const { SettingsManager } = await import(pathToFileURL(join(sdk, "dist/core/settings-manager.js")).href);
 	const { DefaultResourceLoader } = await import(pathToFileURL(join(sdk, "dist/core/resource-loader.js")).href);
 	const manager = SettingsManager.create(temporary, env.PI_CODING_AGENT_DIR, { projectTrusted: false });
@@ -56,10 +57,30 @@ try {
 	const extensions = loader.getExtensions();
 	assert.deepEqual(extensions.errors, []);
 	assert.ok(!extensions.extensions.some((item) => item.resolvedPath.endsWith("model-controls.ts")));
+	assert.deepEqual(extensions.runtime.mcpServers.list(), [], "resource discovery must not query herdr");
+	const nativeRoot = join(temporary, "native");
+	const native = join(nativeRoot, "dist/bin/heeler");
+	mkdirSync(join(nativeRoot, "dist/bin"), { recursive: true });
+	writeFileSync(native, "not executed in resource tests");
+	chmodSync(native, 0o700);
+	const herdr = join(temporary, "herdr");
+	const registry = JSON.stringify({ result: { type: "plugin_list", plugins: [
+		{ plugin_id: "heeler", enabled: true, plugin_root: nativeRoot },
+	] } });
+	writeFileSync(herdr, `#!/bin/sh\nprintf '%s' '${registry}'\n`);
+	chmodSync(herdr, 0o700);
+	process.env.HEELER_HERDR_BIN = herdr;
+	const binding = extensions.extensions.find((item) => item.resolvedPath.endsWith("extensions/heeler.ts"));
+	assert.ok(binding);
+	const startup = binding.handlers.get("session_start");
+	assert.equal(startup.length, 1);
+	await startup[0]({ type: "session_start" }, {});
 	const servers = extensions.runtime.mcpServers.list().filter((server) => server.name === "heeler");
 	assert.equal(servers.length, 1);
-	assert.equal(servers[0].config.command, "python3");
-	assert.equal(realpathSync(servers[0].config.args[0]), realpathSync(join(payload, "integrations/pi/launch.py")));
+	const bundled = join(payload, "bin/heeler");
+	assert.equal(realpathSync(servers[0].config.command), realpathSync(existsSync(bundled) ? bundled : native));
+	assert.equal(servers[0].config.args, undefined);
+	assert.deepEqual(servers[0].config.env, { HEELER_HERDR_BIN: herdr });
 	const skill = loader.getSkills().skills.find((item) => item.name === "heeler-lead");
 	assert.ok(skill);
 	assert.equal(realpathSync(skill.filePath), realpathSync(join(payload, "skills/heeler-lead/SKILL.md")));
@@ -78,7 +99,7 @@ try {
 	const packages = new DefaultPackageManager({ cwd: temporary, agentDir: env.PI_CODING_AGENT_DIR, settingsManager: fresh });
 	packages.addSourceToSettings(newSource);
 	assert.deepEqual(fresh.getPackages(), [{ ...selection, source: newSource }]);
-	console.log("PASS stock Pi install/list/remove, real resource/MCP registration, manual skill discovery and filter-preserving Git tag update. Runtime MCP connection is not claimed.");
+	console.log("PASS stock Pi install/list/remove, resource discovery without native calls, captured Heeler startup hook with direct native registration, manual skill and filter-preserving Git tag update. No AgentSession or MCP runtime was initialized.");
 } finally {
 	rmSync(temporary, { recursive: true, force: true });
 }

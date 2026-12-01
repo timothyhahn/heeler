@@ -130,6 +130,53 @@ pub struct StartAgent {
     pub timeout_ms: u64,
 }
 
+impl StartAgent {
+    fn validate(&self) -> Result<()> {
+        validate_pane_id(&self.pane_id)?;
+        ensure!(
+            valid_agent_identifier(&self.name),
+            "agent name must start with a lowercase letter and contain at most 32 lowercase letters, digits, underscores or hyphens"
+        );
+        ensure!(valid_agent_identifier(&self.kind), "invalid agent kind");
+        ensure!(
+            (4000..=60_000).contains(&self.timeout_ms),
+            "startup timeout must be 4000–60000 milliseconds"
+        );
+        ensure!(
+            self.args.len() <= 64
+                && self.args.iter().map(String::len).sum::<usize>() <= 8192
+                && self.args.iter().all(|arg| !arg.contains('\0')),
+            "invalid or oversized agent arguments"
+        );
+        Ok(())
+    }
+
+    fn into_args(self) -> Vec<String> {
+        let mut args = vec![
+            "agent".into(),
+            "start".into(),
+            self.name,
+            "--kind".into(),
+            self.kind,
+            "--pane".into(),
+            self.pane_id,
+            "--timeout".into(),
+            self.timeout_ms.to_string(),
+            "--".into(),
+        ];
+        args.extend(self.args);
+        args
+    }
+}
+
+fn valid_agent_identifier(value: &str) -> bool {
+    value.len() <= 32
+        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
 fn startup_timeout() -> u64 {
     30_000
 }
@@ -186,61 +233,10 @@ impl Herdr {
     }
 
     pub async fn start_agent(&self, session: &str, start: StartAgent) -> Result<AgentHandle> {
-        validate_pane_id(&start.pane_id)?;
-        ensure!(
-            start.name.len() <= 32
-                && start
-                    .name
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_lowercase)
-                && start.name.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'_' | b'-')),
-            "agent name must start with a lowercase letter and contain at most 32 lowercase letters, digits, underscores or hyphens"
-        );
-        ensure!(
-            start
-                .kind
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_lowercase)
-                && start.kind.len() <= 32
-                && start.kind.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'_' | b'-')),
-            "invalid agent kind"
-        );
-        ensure!(
-            (4000..=60_000).contains(&start.timeout_ms),
-            "startup timeout must be 4000–60000 milliseconds"
-        );
-        ensure!(
-            start.args.len() <= 64
-                && start.args.iter().map(String::len).sum::<usize>() <= 8192
-                && start.args.iter().all(|arg| !arg.contains('\0')),
-            "invalid or oversized agent arguments"
-        );
-        let mut args = vec![
-            "agent".into(),
-            "start".into(),
-            start.name,
-            "--kind".into(),
-            start.kind,
-            "--pane".into(),
-            start.pane_id,
-            "--timeout".into(),
-            start.timeout_ms.to_string(),
-            "--".into(),
-        ];
-        args.extend(start.args);
+        start.validate()?;
+        let timeout = Duration::from_millis(start.timeout_ms + 5000);
         let value = self
-            .session_json(
-                session,
-                args,
-                Duration::from_millis(start.timeout_ms + 5000),
-                true,
-            )
+            .session_json(session, start.into_args(), timeout, true)
             .await?;
         (|| {
             let AgentResult::Started { agent } = decode(value)? else {

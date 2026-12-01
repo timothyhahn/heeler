@@ -11,9 +11,10 @@ select the newest published, non-draft release from
 selected version and whether it is a preview. Use that same tag for both steps
 below, not unreleased source from the default branch.
 
-Requirements: herdr 0.9.5+, Git and Python 3.9+. Releases contain native binaries
-for Linux and macOS 13+ on x86-64 and ARM64. The Pi binding uses the public MCP
-registration API available in stock Pi 1.4.
+Requirements: herdr 0.9.5+, Git and Python 3.9+ for installation. Releases contain
+native binaries for Linux and macOS 13+ on x86-64 and ARM64. Python is not needed
+by the running MCP server. The Pi binding uses the public MCP registration API
+available in stock Pi 1.4.
 
 Review the selected tag's plugin manifest and installer, then run
 `herdr plugin install timothyhahn/heeler --ref TAG --yes`, substituting the tag.
@@ -36,28 +37,29 @@ Pi owns the binding and manual lead skill. Its Git
 package identity stays the same across release tags, preserving resource
 selections instead of replacing a generation-specific local path.
 
-The binding registers a Python launcher. On each MCP start it asks herdr's
-plugin registry for the current Heeler payload and replaces itself with that
-executable. It does not download software, start another lead, or call a model.
-To configure another MCP implementation, discover the package directory through
-`pi list`; its launcher is `integrations/pi/launch.py`.
+At session startup, the binding discovers herdr's active Heeler installation and
+registers its native executable directly. It does no discovery while Pi merely
+loads package resources, and does not download software or call a model.
+Discovery uses `HEELER_HERDR_BIN`, then `HERDR_BIN_PATH`, then herdr on PATH.
 
 Check the **effective MCP implementation**, not just whether Pi exposes
 `registerMcpServer`. Current stock Pi and compatible adapters consume public
 registrations; some replacements do not. Keep the existing implementation.
 If it does not consume registrations, disable only Heeler's registration
 extension through Pi's per-package resource selections, retain the lead skill
-unless previously disabled, and configure the existing client with `python3`
-and the discovered launcher path. The agent performs this setup; the human does
-not fill in paths or JSON. Do not install a different MCP implementation.
+unless previously disabled, and register the verified `binary` from the native
+installation step as a local stdio server. The agent performs this setup; the
+human does not fill in paths or JSON. Do not install a different MCP client.
 
-An existing file-configured server named `heeler` takes precedence. Update only
-that Heeler entry when appropriate, preserving user options and unrelated
-servers. The launcher forwards Heeler arguments, including an existing
-`--state-dir`. Discovery honors `--herdr-bin` first, then `HEELER_HERDR_BIN`,
-`HERDR_BIN_PATH`, and herdr on PATH.
-If the harness cannot find Python or herdr, resolve the executable paths in the
-installing agent's environment and configure that binding accordingly.
+An existing file-configured server named `heeler` takes precedence. Preserve its
+scope, options, environment, Heeler arguments (including `--state-dir`) and
+unrelated servers. Use its chosen herdr executable/environment for discovery:
+an existing `--herdr-bin` takes priority over the environment and PATH. Set the
+server's `HEELER_HERDR_BIN` to that executable: Rust does not interpret herdr's
+launch-only `HERDR_BIN_PATH`. The automatic Pi binding performs this mapping.
+When migrating a preview 0.1.0/0.1.1 Python-launcher entry, replace the command with the
+verified native `binary`, remove only the launcher-path argument and keep the
+remaining Heeler arguments. Confirm before replacing a custom development binding.
 
 Report connection state separately from installed files. When tools are
 available, verify discovery and read-only `workstream_list`. Do not inspect
@@ -81,10 +83,12 @@ configuration and per-project overrides. The registration entrypoint is
 `extensions/heeler.ts`; when upgrading preview 0.1.0, translate any path-specific
 filter for the former `integrations/pi/mcp.ts` entrypoint without changing its
 inclusion/exclusion intent. Empty extension selections stay disabled.
-Reconnect through the harness's normal
-MCP controls or report its normal activation step. Existing workers are not
-restarted. The stable launcher resolves the new native generation on its next
-start; it does not rely on old installation paths remaining forever.
+Use Pi's normal `/reload` or a new session after the update: session startup
+discovers the new native generation. An MCP reconnect alone retains the binary
+registered by the existing session. For a separately configured MCP entry,
+refresh its native binary path using the installation check above, then use that
+client's normal activation mechanism. Existing workers are not restarted; do not
+rely on retained old installation paths lasting forever.
 
 For removal, remove the Git package with `pi remove` in its installed scope,
 remove any separately configured Heeler MCP entry, then run
