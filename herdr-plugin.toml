@@ -1,0 +1,16 @@
+id = "heeler"
+name = "Heeler"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Workstream memory and native coordination for an ordinary coding-agent lead"
+platforms = ["linux", "macos"]
+
+# Fetch a version-matched prebuilt. Never install a compiler or build on the user's machine.
+[[build]]
+command = ["python3", "scripts/install.py"]
+
+[[actions]]
+id = "check"
+title = "Check the installed Heeler binary"
+contexts = ["workspace"]
+command = ["python3", "scripts/install.py", "--check"]

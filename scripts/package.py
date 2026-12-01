@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -14,9 +15,10 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent.parent
 PAYLOAD = (
-    "bin/heeler", "LICENSE", "README.md", "roles/lead/AGENTS.md",
-    "roles/lead/README.md", "skills/heeler-lead/SKILL.md",
-    "integrations/pi/README.md", "integrations/pi/model-controls.ts",
+    "bin/heeler", "LICENSE", "README.md", "INSTALL.md", "package.json",
+    "roles/lead/AGENTS.md", "roles/lead/README.md", "skills/heeler-lead/SKILL.md",
+    "integrations/pi/README.md", "integrations/pi/model-controls.ts", "integrations/pi/mcp.ts",
+    "integrations/pi/launch.py",
 )
 
 
@@ -67,15 +69,21 @@ def build(binary, host, output_dir):
     digest_path = output_dir / f"{top}.tar.gz.sha256"
     if os.path.lexists(archive_path) or os.path.lexists(digest_path):
         raise ValueError("artifact or digest already exists; refusing overwrite")
+    pi_manifest = json.loads(regular_bytes(SOURCE / "package.json"))
+    pi_manifest["version"] = match[1]
     payload = {
         "bin/heeler": binary_bytes,
         "LICENSE": regular_bytes(SOURCE / "LICENSE"),
         "README.md": regular_bytes(SOURCE / "README.md"),
+        "INSTALL.md": regular_bytes(SOURCE / "INSTALL.md"),
+        "package.json": (json.dumps(pi_manifest, indent=2) + "\n").encode("utf-8"),
         "roles/lead/AGENTS.md": run_binary(binary, "export", "lead"),
         "roles/lead/README.md": regular_bytes(SOURCE / "roles/lead/README.md"),
         "skills/heeler-lead/SKILL.md": run_binary(binary, "export", "skill"),
         "integrations/pi/README.md": regular_bytes(SOURCE / "integrations/pi/README.md"),
         "integrations/pi/model-controls.ts": regular_bytes(SOURCE / "integrations/pi/model-controls.ts"),
+        "integrations/pi/mcp.ts": regular_bytes(SOURCE / "integrations/pi/mcp.ts"),
+        "integrations/pi/launch.py": regular_bytes(SOURCE / "integrations/pi/launch.py"),
     }
     if tuple(payload) != PAYLOAD or len(set(payload)) != len(PAYLOAD):
         raise ValueError("archive allowlist mismatch")

@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+pub const LEAD_URI: &str = "heeler://lead";
 pub const LEAD: &str = include_str!("../roles/lead/AGENTS.md");
 pub const SKILL_HEADER: &str = include_str!("../assets/heeler-lead-skill-header.md");
 

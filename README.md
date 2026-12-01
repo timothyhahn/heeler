@@ -1,50 +1,29 @@
 # Heeler
 
-A small Rust management layer for [herdr](https://github.com/herdrdev/herdr).
-Your coding agent acts as lead, using MCP tools to keep track of what you've
-started, where it lives, and what needs attention.
+Heeler connects a lead agent to your [herdr](https://github.com/herdrdev/herdr)
+sessions. The lead can inspect existing work, start workers, send assignments,
+and keep workstream context between conversations.
 
-Still early. It keeps workstream notes and assignments, inspects local sessions,
-and supports agent handoffs and basic workspace/tab controls. It wraps supported
-tool interfaces; it does not require a modified agent or replace its normal behavior.
-An [optional stock-Pi extension](integrations/pi/README.md) adds model tools inside
-Pi sessions without changing Pi itself.
+You work through the lead. Workers remain in their herdr panes, where you can
+visit and talk to them directly.
 
-## Try it
+## Install
 
-From a checkout:
+Give your Pi agent this repository's URL and ask it to install Heeler.
+[INSTALL.md](INSTALL.md) contains the instructions for the installing agent.
 
-```sh
-cargo build --locked
-```
+Prebuilt releases cover Linux and macOS 13+ on x86-64 and ARM64.
 
-Register `target/debug/heeler` with your agent harness as a local stdio MCP
-server, using the binary's absolute path. From an extracted archive, register
-`bin/heeler` instead. Herdr must be on `PATH`, or supplied with `--herdr-bin`.
-See `--help` for configuration options.
+## Use
 
-Inside herdr, ask your agent:
-
-> Read `<directory>/roles/lead/AGENTS.md` and adopt the lead role.
-
-Here, `<directory>` is the checkout or extracted archive directory. Using your
-configured binary's absolute path, `heeler export lead` prints the same
-instructions; `heeler export skill` prints a standalone skill. Start by asking
-what's running and recording the workstreams you care about.
+In Pi, select `/skill:heeler-lead` in the conversation you want to use as the lead.
+Other harnesses can use the bundled [lead instructions](roles/lead/AGENTS.md).
+The lead uses Heeler's MCP tools; herdr continues to own the sessions and layout.
 
 ## Development
 
-```sh
-cargo fmt --check
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked
-python3 tests/stdio_smoke.py target/debug/heeler
-python3 tests/delegation_smoke.py target/debug/heeler
-```
+Heeler is written in Rust and exposes a stdio MCP server. Build with
+`cargo build --locked`; contributor checks are listed in
+[AGENTS.md](AGENTS.md#verification).
 
-The fixtures target herdr 0.9.5. Checks use temporary state and fake executables,
-not live panes. Python smoke tests require Python 3.10+; the stdio smoke test
-currently requires macOS or Linux.
-
-[MIT licensed](LICENSE).
+[MIT license](LICENSE).

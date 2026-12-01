@@ -1,4 +1,7 @@
 /target/
+/dist/
+/node_modules/
+/.pi/tasks/
 .DS_Store
 .env
 __pycache__/

@@ -170,6 +170,8 @@ def outer_globals(raw):
 
 
 args, selected_session = outer_globals(args)
+if args == ["plugin", "list", "--plugin", "heeler", "--json"]:
+    reply("plugin_list", plugins=state.get("plugins", []))
 snapshots = state.get("sessions")
 if snapshots is None:
     snapshots = {"default": state["snapshot"]}

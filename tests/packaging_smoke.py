@@ -232,8 +232,14 @@ def check_archive(binary, root, lead, skill):
         manifest = data.pop("SHA256SUMS").decode()
         assert manifest == "".join(f"{hashlib.sha256(value).hexdigest()}  {name}\n" for name, value in data.items())
         assert data["roles/lead/AGENTS.md"] == lead and data["skills/heeler-lead/SKILL.md"] == skill
-        for name in ["roles/lead/README.md", "integrations/pi/README.md", "integrations/pi/model-controls.ts"]:
+        for name in ["INSTALL.md", "roles/lead/README.md", "integrations/pi/README.md",
+                     "integrations/pi/model-controls.ts", "integrations/pi/mcp.ts", "integrations/pi/launch.py"]:
             assert data[name] == (SOURCE / name).read_bytes()
+        manifest_package = json.loads(data["package.json"])
+        assert manifest_package["name"] == "heeler"
+        assert manifest_package["version"] == top.removeprefix("heeler-").removesuffix("-test-host")
+        assert manifest_package["pi"] == {"extensions": ["integrations/pi/mcp.ts"], "skills": ["skills/heeler-lead"]}
+        assert "dependencies" not in manifest_package and "scripts" not in manifest_package
         assert data["bin/heeler"] == Path(binary).read_bytes()
         extracted = root / "extracted"
         extracted.mkdir()
@@ -284,21 +290,37 @@ def check_archive(binary, root, lead, skill):
     return extracted / top / "bin/heeler"
 
 
-def check_default_mcp(binary, root, env):
+def check_default_mcp(binary, root, env, prefix=(), native_payload=None):
     root.mkdir()
     fake = root / "herdr"
     fake.write_text(f"#!{sys.executable}\n" + (SOURCE / "tests/fake_herdr.py").read_text())
     fake.chmod(0o700)
     fixture = json.loads((SOURCE / "tests/fixtures/herdr-0.9.5-snapshot.json").read_text())
-    (root / "native.json").write_text(json.dumps({"snapshot": fixture["result"]["snapshot"]}))
+    native = {"snapshot": fixture["result"]["snapshot"]}
+    if native_payload is not None:
+        plugin = root / "native-plugin"
+        plugin.mkdir()
+        (plugin / "dist").symlink_to(native_payload, target_is_directory=True)
+        native["plugins"] = [{"plugin_id": "heeler", "enabled": True, "plugin_root": str(plugin)}]
+    (root / "native.json").write_text(json.dumps(native))
     state = root / "env-state"
     env.update(HEELER_STATE_DIR=str(state), HEELER_HERDR_BIN=str(fake))
-    client = Client(str(binary), root, extra_env=env, args=[], cwd=root)
+    client = Client(str(binary), root, extra_env=env, args=list(prefix), cwd=root)
     try:
         instructions = client.initialized["instructions"]
         assert "does not authorize" in instructions and "export lead" in instructions
         assert "Read the project's" not in instructions and "# You are the lead" not in instructions
         assert len(client.call("tools/list", {})["tools"]) == 22
+        resources = client.call("resources/list", {})["resources"]
+        assert [r["uri"] for r in resources] == ["heeler://lead"]
+        contents = client.call("resources/read", {"uri": "heeler://lead"})["contents"]
+        assert contents[0]["text"] == (SOURCE / "roles/lead/AGENTS.md").read_text()
+        try:
+            client.call("resources/read", {"uri": "file:///not-a-heeler-resource"})
+        except AssertionError as error:
+            assert "Unknown Heeler resource" in str(error)
+        else:
+            raise AssertionError("unexpected resource was accepted")
         assert structured(client.tool("workstream_list"))["workstreams"] == []
         assert structured(client.tool("session_snapshot", {"session": "default"}))["snapshot"]["version"] == "0.9.5"
     finally:
@@ -306,8 +328,10 @@ def check_default_mcp(binary, root, env):
     assert state.is_dir() and not (root / "state").exists()
     # Explicit legacy root flags must still override the poisoned environment.
     env.update(HEELER_STATE_DIR=str(root / "never-state"), HEELER_HERDR_BIN=str(root / "absent"))
-    client = Client(str(binary), root, extra_env=env, cwd=root)
+    client = Client(str(binary), root, extra_env=env,
+                    args=[*prefix, "--state-dir", str(root / "state"), "--herdr-bin", str(fake)], cwd=root)
     try:
+        assert client.call("resources/read", {"uri": "heeler://lead"})["contents"][0]["text"] == (SOURCE / "roles/lead/AGENTS.md").read_text()
         assert structured(client.tool("workstream_list"))["workstreams"] == []
         assert structured(client.tool("session_snapshot", {"session": "default"}))["snapshot"]["version"] == "0.9.5"
     finally:
@@ -329,6 +353,10 @@ def check_packaging(binary):
             assert result.returncode == 0 and result.stdout == expected and not result.stderr
         assert not list(cwd.iterdir())
         check_default_mcp(extracted_binary, root / "isolated-mcp", env)
+        launcher = extracted_binary.parent.parent / "integrations/pi/launch.py"
+        check_default_mcp(sys.executable, root / "launcher-mcp", env, [str(launcher)])
+        check_default_mcp(sys.executable, root / "git-launcher-mcp", env,
+                          [str(SOURCE / "integrations/pi/launch.py")], extracted_binary.parent.parent)
     print("packaging smoke: exact static exports/no-call/errors, archive allowlist/digests/modes/rejections, real EEXIST replacement preservation, partial-output/CLI failures, standalone skill, extracted absolute binary and default MCP/env precedence passed")
 
 

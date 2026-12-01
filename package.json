@@ -1,0 +1,13 @@
+{
+  "name": "heeler",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": ["integrations/pi/mcp.ts"],
+    "skills": ["skills/heeler-lead"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

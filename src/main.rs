@@ -1,11 +1,9 @@
-mod assets;
-
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use heeler::{herdr::Herdr, mcp::Heeler, store::Store};
+use heeler::{assets, herdr::Herdr, mcp::Heeler, store::Store};
 use rmcp::ServiceExt;
 
 /// Heeler's stdio MCP entry point, launched by your coding-agent harness.

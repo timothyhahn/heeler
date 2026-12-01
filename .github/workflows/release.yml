@@ -1,0 +1,92 @@
+name: Prebuilt releases
+
+on:
+  push:
+    branches: ['release/**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare the builder (not the user's machine)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add '${{ matrix.target }}'
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
+          cargo fetch --locked
+          if [ '${{ matrix.target }}' = x86_64-unknown-linux-musl ]; then
+            npm install --prefix "$RUNNER_TEMP/pi-sdk" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.4.0
+          fi
+      - name: Build, check and cold-install the native archive in scratch space
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/heeler-target
+          PYTHONDONTWRITEBYTECODE: '1'
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        shell: bash
+        run: |
+          if [ '${{ matrix.target }}' = x86_64-unknown-linux-musl ]; then
+            set -- --pi-package "$RUNNER_TEMP/pi-sdk/node_modules/@earendil-works/pi-coding-agent"
+          else
+            set --
+          fi
+          python3 -B scripts/build-release.py --target '${{ matrix.target }}' --output-dir "$RUNNER_TEMP/release" "$@"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heeler-${{ matrix.target }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish the checked platform archives together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          test "$(find release -name '*.tar.gz' | wc -l | tr -d ' ')" = 4
+          test "$(find release -name '*.sha256' | wc -l | tr -d ' ')" = 4
+          gh release create "$RELEASE_TAG" release/* --verify-tag --prerelease \
+            --title "Heeler $RELEASE_TAG preview" \
+            --notes "Prebuilt Linux (static musl) and macOS binaries for x86-64 and ARM64, with verified installation resources. Ask a Pi agent to install Heeler following https://github.com/$GH_REPO/blob/$RELEASE_TAG/INSTALL.md ."

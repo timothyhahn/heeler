@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod assignment;
 pub mod herdr;
 pub mod mcp;

@@ -1,9 +1,8 @@
 # Working on Heeler
 
-Heeler helps a human keep roughly five or six local workstreams straight:
-what exists, what has started, what needs input, and what deserves attention next.
-The interface is an ordinary coding agent running inside herdr. MCP is a tool
-interface, not the product. The implementation is Rust.
+Heeler's interface is a coding-agent lead managing work across tens to hundreds
+of herdr panes. Memory and native operations support the lead; they are not the
+product on their own. The implementation is Rust, with MCP as its tool interface.
 
 ## Boundaries
 
@@ -11,8 +10,12 @@ interface, not the product. The implementation is Rust.
   dictate how users configure their tools. Keep tool-specific adapters optional.
   State missing capabilities honestly rather than changing the underlying tool
   or silently substituting a different action.
-- No remote-machine access, autonomous scheduling, agent election, or workflow engine.
-  These are product non-goals, not deferred features.
+- Installation is an agent-facing product interface: a README link must let an
+  ordinary agent fetch matching prebuilt binaries and all resources, then use the
+  harness's supported install mechanism. Rust builds and hand-written absolute
+  paths are developer instructions, not the end-user install process.
+- Version 1 uses explicit local herdr operations. Do not add remote access,
+  autonomous scheduling, agent election or a workflow engine to this release.
 - Reuse herdr's sessions, workspaces, tabs, panes, views, and restoration rather
   than inventing parallel terminal organization.
 - The lead role is instructions, not a special process. Its portable definition

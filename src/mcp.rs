@@ -1,3 +1,4 @@
+use crate::assets;
 use crate::assignment;
 use crate::herdr::{self, AgentTarget, Herdr, OpenLocation, ReadSource, StartAgent};
 use crate::memory::{RecordSummary, WorkstreamChange};
@@ -9,7 +10,11 @@ use anyhow::Context;
 use rmcp::{
     RoleServer, ServerHandler,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolResult, Implementation, ListResourcesResult, PaginatedRequestParams,
+        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+        ResourceContents, ServerCapabilities, ServerConfig,
+    },
     service::RequestContext,
     tool, tool_handler, tool_router,
 };
@@ -640,13 +645,43 @@ impl Heeler {
 
 #[tool_handler]
 impl ServerHandler for Heeler {
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, rmcp::ErrorData> {
+        Ok(ListResourcesResult::with_all_items(vec![
+            Resource::new(assets::LEAD_URI, "heeler-lead")
+                .with_description("Canonical lead instructions. Adopt only when explicitly selected by the human.")
+                .with_mime_type("text/markdown")
+                .with_size(assets::LEAD.len() as u64),
+        ]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, rmcp::ErrorData> {
+        if request.uri != assets::LEAD_URI {
+            return Err(rmcp::ErrorData::resource_not_found(
+                "Unknown Heeler resource",
+                None,
+            ));
+        }
+        Ok(ReadResourceResult::new(vec![
+            ResourceContents::text(assets::LEAD, assets::LEAD_URI).with_mime_type("text/markdown"),
+        ])
+        .into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("heeler", env!("CARGO_PKG_VERSION")))
             .with_instructions(concat!(
                 "Local workstream memory and attention for a coding agent living in herdr. ",
                 "Connecting or discovering tools does not authorize adopting the lead role. ",
-                "Only on explicit human request, obtain portable instructions with the configured executable's export lead command or shipped roles/lead/AGENTS.md. ",
+                "Only on explicit human request, read heeler://lead through MCP resources, or obtain portable instructions with export lead or shipped roles/lead/AGENTS.md. ",
                 "Start with caller_context and compact workstream_list/workstream_overview. ",
                 "Use workstream_get for full history and workstream_update for focused bookkeeping; summaries are not writable records. ",
                 "Discovery is local only; live reads require an explicit session. ",
