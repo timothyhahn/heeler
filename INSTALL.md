@@ -33,7 +33,8 @@ Run `pi install git:github.com/timothyhahn/heeler@TAG`, substituting the same ta
 Use the existing installation scope if present; use `--local` only for a
 project-scoped installation. The repository uses Pi's conventional `extensions/`
 and `skills/` directories, without a dependency manifest or package-install scripts.
-Pi owns the binding, manual lead skill and opt-in attention tool. Its Git
+Pi owns the binding, manual lead skill, conversation-bound message receiver and
+opt-in attention tool. Its Git
 package identity stays the same across release tags, preserving resource
 selections instead of replacing a generation-specific local path.
 
@@ -50,9 +51,10 @@ extension through Pi's per-package resource selections, retain the lead skill
 unless previously disabled, and register the verified `binary` from the native
 installation step as a local stdio server. The agent performs this setup; the
 human does not fill in paths or JSON. Retain `extensions/heeler-attention.ts`
-unless the user's selections disable it; this independent extension supplies
-notifications without registering another MCP server. Do not install a different
-MCP client.
+unless the user's selections disable it; retain `extensions/heeler-messages.ts`
+where receiving is wanted. These independent extensions supply notifications and
+ordinary messages without registering another MCP server. Do not install a
+different MCP client.
 
 An existing file-configured server named `heeler` takes precedence. Preserve its
 scope, options, environment, Heeler arguments (including `--state-dir`) and
@@ -98,9 +100,17 @@ refresh its native binary path using the installation check above, then use that
 client's normal activation mechanism. Existing workers are not restarted; do not
 rely on retained old installation paths lasting forever.
 
+For queued ordinary Pi messages, refresh the receiving workers' Pi resources as
+well as the lead's native MCP server. If using resource filters, keep
+`extensions/heeler-messages.ts` enabled where receiving is wanted; do not undo
+intentional exclusions. Older servers do not honor the new inbox, so avoid mixed
+versions while using it. The receiver verifies its own conversation at startup;
+no restart, patched Pi or terminal-key injection is required. See the
+[receiver controls and receipt semantics](integrations/pi/README.md#ordinary-messages-to-busy-workers).
+
 ### Store-format upgrade
 
-Heeler 0.2.0 reads state versions 1, 2 and 3 and writes version 3. Reads
+Heeler 0.2.0 and later read state versions 1, 2 and 3 and write version 3. Reads
 leave old notes untouched. The first write retains a byte-exact original under
 the state directory's `backups/` before replacing the notes. Managed reports and
 question/reply history remain associated with the handoff; archival preserves
@@ -110,7 +120,7 @@ Refresh **all Heeler writers** before using the new format. Older versions rejec
 v3 rather than resetting it. Use the harness's normal activation mechanism; do
 not restart conversations or inject reload commands. A backup is not an automatic
 downgrade path: restoring old notes after new work would discard newer history.
-Leave notes, archives and backups alone during removal.
+Leave notes, archives, message queues/receipts and backups alone during removal.
 
 For removal, remove the Git package with `pi remove` in its installed scope,
 remove any separately configured Heeler MCP entry, then run

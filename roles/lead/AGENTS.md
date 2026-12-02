@@ -60,6 +60,22 @@ coordination intent; it does not interrupt an in-flight worker turn. If actual
 interruption is unavailable, explain that limitation rather than closing a tab
 as a substitute.
 
+## Message an existing worker
+
+Use `agent_prompt` for ordinary messages. An inspected Pi worker with a receiving
+companion can queue them while busy. Retain the returned receiver/message IDs;
+queued is not delivered, and delivered is not task completion. Inspect progress
+with `agent_message_get` or pending headers with `agent_message_list`. If receiver
+support is absent, busy sending is unavailable; do not substitute terminal keys.
+For a custom profile, the worker's `heeler_message_receiver` must use the actual
+`store_dir` returned by Heeler, not a guessed default.
+
+Cancel only still-queued messages with their current revision. After uncertain
+delivery, inspect the conversation before explicitly reconciling what happened;
+a missing receipt is not permission to resend. Reconciliation records an operator
+observation and sends nothing. Conversation replacements never adopt old queues.
+Keep durable assignments on their separate handoff protocol.
+
 ## Receive attention
 
 If the harness provides `heeler_attention_watch`, enable it explicitly in the

@@ -4,6 +4,46 @@ The installed Pi binding connects directly to Heeler's native MCP executable and
 provides the manual `heeler-lead` skill. See [INSTALL.md](../../INSTALL.md) for
 setup and updates.
 
+## Ordinary messages to busy workers
+
+Inside herdr, `heeler-messages.ts` registers a receiver only after native metadata
+matches that Pi conversation. It uses stock Pi's public follow-up API, not terminal
+input or a patched core. Discovery alone starts no model turn and assigns no role.
+The receiver is independent of automatic MCP registration and the attention watcher.
+If using Pi resource filters, keep `extensions/heeler-messages.ts` enabled on workers.
+
+`agent_prompt` queues messages for registered receivers, busy or idle. Its receipt
+contains `receiver_id` and `message_id`; **queued is not delivered or completed**.
+Inspect pending headers with `agent_message_list` and the full record with
+`agent_message_get`. Delivery waits for Pi's public idle state, including compaction
+and tree navigation, and is acknowledged only after a matching custom message is
+present in that conversation's session entries. Messages remain bound to that
+conversation and are never adopted by a replacement or fork.
+
+Use `heeler_message_receiver` in the receiving conversation to inspect, start or
+stop it. For a custom MCP profile, start with the actual `store_dir` returned by
+Heeler's `attention_list`; do not guess it. Explicit stop survives same-session
+reload. Shutdown leaves pending messages waiting for that receiver to return.
+An expired receiver lease is reported as offline; accepting a durable queue write
+does not guarantee that Pi is currently running.
+
+Cancel a still-queued message with its latest revision and `agent_message_cancel`.
+An interrupted claim or fire-and-forget send can remain **uncertain**. Recovery
+checks persisted session entries; it never resends merely because a receipt is
+missing. After deliberate conversation inspection, `agent_message_reconcile`
+records an operator observation and unblocks later messages without sending the
+old one. This is distinct from a companion delivery receipt. All terminal records
+retain their original text. Nothing approves dialogs or interrupts a turn.
+
+Without a matching receiver, `agent_prompt` retains settled native sending and
+honestly refuses busy workers. Native option-shaped text restrictions still apply
+there, not to queued Pi messages. Assignment dispatch remains its separate
+prepared/submitted handoff protocol; it is not silently routed through this inbox.
+
+Queues are bounded to 64 pending messages per receiver, 2,048 overall and a 16 MiB
+mailbox document. Delivery uses receiver-specific wake hints with five-second
+polling recovery; there is no extra server, scheduler or automatic native retry.
+
 ## Attention in the selected conversation
 
 The package also exposes `heeler_attention_watch`. The selected lead can enable

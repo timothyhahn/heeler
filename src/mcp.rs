@@ -3,6 +3,7 @@ use crate::assignment;
 use crate::handoff::{AssignmentChange, Audience};
 use crate::herdr::{self, AgentTarget, Herdr, OpenLocation, ReadSource, StartAgent};
 use crate::memory::{RecordSummary, WorkstreamChange};
+use crate::messages::{self, MessageObservation};
 use crate::model::Workstream;
 use crate::outcome;
 use crate::overview;
@@ -157,8 +158,9 @@ pub struct TargetRequest {
 #[serde(deny_unknown_fields)]
 pub struct PromptRequest {
     pub target: AgentTarget,
-    /// Nonblank text, <=32768 UTF-8 bytes; controls only LF/tab. Exact native globals
-    /// --session/--remote/--remote-keybindings and their =... forms require rephrasing.
+    /// Nonblank text, <=32768 UTF-8 bytes; controls only LF/tab. Queued Pi messages
+    /// stay literal; the settled native fallback still refuses exact native globals
+    /// --session/--remote/--remote-keybindings and their =... forms.
     pub text: String,
 }
 
@@ -274,6 +276,38 @@ pub struct AttentionWaitRequest {
     pub after_revision: u64,
     #[serde(default = "wait_timeout")]
     pub wait_ms: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageRequest {
+    pub receiver_id: String,
+    pub message_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageListRequest {
+    pub receiver_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageCancelRequest {
+    pub receiver_id: String,
+    pub message_id: String,
+    pub expected_revision: u64,
+    pub reason: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageResolveRequest {
+    pub receiver_id: String,
+    pub message_id: String,
+    pub expected_revision: u64,
+    pub observation: MessageObservation,
+    pub note: String,
 }
 
 fn output<T: Serialize>(result: anyhow::Result<T>) -> CallToolResult {
@@ -684,9 +718,22 @@ impl Heeler {
         Parameters(request): Parameters<InspectRequest>,
     ) -> CallToolResult {
         output(
-            self.herdr
-                .inspect_agent(&request.session, &request.pane_id)
-                .await,
+            async {
+                let handle = self
+                    .herdr
+                    .inspect_agent(&request.session, &request.pane_id)
+                    .await?;
+                let lookup = self.store.clone();
+                let target = handle.target.clone();
+                let receiver =
+                    tokio::task::spawn_blocking(move || lookup.message_receiver(&target)).await??;
+                let mut value = serde_json::to_value(handle)?;
+                if let Some(receiver) = receiver {
+                    value["messaging"] = serde_json::to_value(receiver)?;
+                }
+                Ok(value)
+            }
+            .await,
         )
     }
 
@@ -730,7 +777,7 @@ impl Heeler {
     }
 
     #[tool(
-        description = "Submit one ordinary terminal prompt to an explicitly inspected EXISTING SETTLED worker (idle/done, or proven ready Codex unknown; never working/blocked/pending). Requires deliberate target/text; no launch, focus, notes/history edits or replay. Text is nonblank, <=32768 UTF-8 bytes, no controls except LF/tab. Exact --session/--remote/--remote-keybindings and any of their =... forms are consumed by native global parsing: rephrase them; they are refused before native calls, never rewritten. Other text stays literal. Acknowledgement means terminal submission only: native metadata can predate input, not logical receipt, turn start, steering, next-turn queueing, success or fresh final state. A missing conversation reference stays unverified. Preflight is not atomic; cancellation cannot undo issued input or interrupt a turn. Issued input may be submitted even on errors; inspect and never resend automatically. Use NEW prepared assignments/assignment_send for durable tasks. Native steering/abort/stop are unsupported.",
+        description = "Send one ordinary message to an inspected existing worker. With a verified Pi companion, queues durably even while busy; returns receiver/message IDs and queued, not delivered or completed. Use agent_message_get/list for progress and cancellation/reconciliation tools for pending/uncertain delivery. A message is bound to the observed conversation, never retargeted to a replacement. Without receiver support, only the existing settled native path is available; its global option-shaped text restrictions still apply. No steering, interruption, permission approval, launch or focus. Text is nonblank and <=32768 bytes, controls only LF/tab. Cancellation may follow queue persistence or issued input: inspect before retrying; never resend automatically.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -745,10 +792,110 @@ impl Heeler {
         output(tokio::select! {
             biased;
             _ = context.ct.cancelled() => Err(anyhow::anyhow!(
-                "agent prompt cancelled; any issued input is possibly submitted; inspect before retrying; do not resend automatically"
+                "agent message cancelled; a queue write or issued input may have completed; inspect receiver messages before retrying; do not resend automatically"
             )),
-            result = self.herdr.prompt_settled_agent(&request.target, request.text) => result,
+            result = messages::send(self.store.clone(), &self.herdr, request.target, request.text) => result,
         })
+    }
+
+    #[tool(
+        description = "Read one queued message or retained terminal receipt by the receiver/message IDs returned by agent_prompt. Delivered means a matching entry persisted in the receiving Pi conversation, never task completion. Operator-resolved states remain distinct from companion delivery receipts.",
+        annotations(read_only_hint = true)
+    )]
+    async fn agent_message_get(
+        &self,
+        Parameters(request): Parameters<MessageRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                tokio::task::spawn_blocking(move || {
+                    store.message(&request.receiver_id, &request.message_id)
+                })
+                .await?
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "List pending ordinary messages for one receiver in queue order, without copying message bodies into the context. Receiver IDs come from inspection or queued receipts; terminal records remain available through agent_message_get.",
+        annotations(read_only_hint = true)
+    )]
+    async fn agent_message_list(
+        &self,
+        Parameters(request): Parameters<MessageListRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                let messages =
+                    tokio::task::spawn_blocking(move || store.message_list(&request.receiver_id))
+                        .await??;
+                Ok(json!({"messages": messages}))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Cancel one still-queued ordinary message using its current revision and a reason. Preserves its text and cancellation receipt; never interrupts the worker. Once delivery is uncertain, inspect the conversation and explicitly reconcile instead.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn agent_message_cancel(
+        &self,
+        Parameters(request): Parameters<MessageCancelRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                tokio::task::spawn_blocking(move || {
+                    store.resolve_message(
+                        &request.receiver_id,
+                        &request.message_id,
+                        request.expected_revision,
+                        None,
+                        request.reason,
+                    )
+                })
+                .await?
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Resolve uncertain ordinary-message delivery only after deliberate conversation inspection. Records an operator observation (delivered/not_delivered), not an authenticated receiver receipt, and unblocks later messages without sending anything. Never resets or automatically resends the old message.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn agent_message_reconcile(
+        &self,
+        Parameters(request): Parameters<MessageResolveRequest>,
+    ) -> CallToolResult {
+        let store = self.store.clone();
+        output(
+            async {
+                tokio::task::spawn_blocking(move || {
+                    store.resolve_message(
+                        &request.receiver_id,
+                        &request.message_id,
+                        request.expected_revision,
+                        Some(request.observation),
+                        request.note,
+                    )
+                })
+                .await?
+            }
+            .await,
+        )
     }
 
     #[tool(

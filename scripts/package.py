@@ -23,6 +23,7 @@ PAYLOAD = (
     "package.json",
     "extensions/heeler.ts",
     "extensions/heeler-attention.ts",
+    "extensions/heeler-messages.ts",
     "roles/lead/AGENTS.md",
     "roles/lead/README.md",
     "skills/heeler-lead/SKILL.md",
@@ -31,6 +32,7 @@ PAYLOAD = (
     "integrations/pi/mcp.ts",
     "integrations/pi/attention.ts",
     "integrations/pi/attention-delivery.ts",
+    "integrations/pi/messages.ts",
 )
 
 

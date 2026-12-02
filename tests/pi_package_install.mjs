@@ -59,6 +59,8 @@ try {
 	assert.ok(!extensions.extensions.some((item) => item.resolvedPath.endsWith("model-controls.ts")));
 	const attention = extensions.extensions.find((item) => item.resolvedPath.endsWith("extensions/heeler-attention.ts"));
 	assert.ok(attention?.tools.has("heeler_attention_watch"), "attention tool is available without enabling a watcher");
+	const messages = extensions.extensions.find((item) => item.resolvedPath.endsWith("extensions/heeler-messages.ts"));
+	assert.ok(messages?.tools.has("heeler_message_receiver"), "receiver discovery is available independently of MCP and lead selection");
 	assert.deepEqual(extensions.runtime.mcpServers.list(), [], "resource discovery must not query herdr");
 	const nativeRoot = join(temporary, "native");
 	const native = join(nativeRoot, "dist/bin/heeler");

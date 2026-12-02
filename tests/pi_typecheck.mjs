@@ -37,7 +37,7 @@ try {
 				typebox: [resolve(dirname(typeboxManifestPath), typeboxManifest.types)],
 			},
 		},
-		files: ["extensions/heeler.ts", "extensions/heeler-attention.ts", "integrations/pi/mcp.ts", "integrations/pi/attention.ts", "integrations/pi/attention-delivery.ts", "integrations/pi/model-controls.ts"]
+		files: ["extensions/heeler.ts", "extensions/heeler-attention.ts", "extensions/heeler-messages.ts", "integrations/pi/mcp.ts", "integrations/pi/attention.ts", "integrations/pi/attention-delivery.ts", "integrations/pi/messages.ts", "integrations/pi/model-controls.ts"]
 			.map((file) => join(source, file)),
 	}));
 	const result = spawnSync(process.execPath, [compiler, "--project", config], { stdio: "inherit" });

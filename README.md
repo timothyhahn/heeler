@@ -4,6 +4,7 @@ Heeler connects a lead agent to your [herdr](https://github.com/herdrdev/herdr)
 sessions. The lead can inspect existing work, start workers, send assignments,
 and keep workstream context between conversations. Questions, replies and reports
 stay with their handoff; the selected Pi lead can receive attention notices.
+Ordinary messages to registered Pi workers queue safely while they are busy.
 
 You work through the lead. Workers remain in their herdr panes, where you can
 visit and talk to them directly.

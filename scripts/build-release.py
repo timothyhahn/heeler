@@ -100,6 +100,18 @@ def run_checks(
     )
     if pi_package:
         subprocess.run(
+            ["node", "--test", str(SOURCE / "tests/pi_messages.test.mjs")],
+            cwd=scratch,
+            env={
+                **env,
+                "PI_PACKAGE_JSON": str(pi_package.resolve() / "package.json"),
+                "HEELER_TEST_BIN": str(binary),
+                "HEELER_TEST_PYTHON": sys.executable,
+            },
+            check=True,
+            timeout=120,
+        )
+        subprocess.run(
             [
                 "node",
                 str(SOURCE / "tests/pi_package_install.mjs"),
