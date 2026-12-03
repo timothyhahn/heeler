@@ -13,6 +13,7 @@ visit and talk to them directly.
 
 Give your Pi agent this repository's URL and ask it to install Heeler.
 [INSTALL.md](INSTALL.md) contains the instructions for the installing agent.
+Already installed? Read [UPGRADING.md](UPGRADING.md) before updating.
 
 Prebuilt releases cover Linux and macOS 13+ on x86-64 and ARM64.
 

@@ -84,6 +84,10 @@ sequence, with the point of possible side effects apparent in the control flow.
 
 ## Verification
 
+Before publishing any release, review `UPGRADING.md` and add its version entry,
+including an explicit no-special-steps entry when appropriate. Keep the guide in
+the packaged payload and linked from installer instructions and release notes.
+
 Run `cargo fmt --check`, `cargo test --locked`, and
 `cargo clippy --locked --all-targets -- -D warnings`.
 After `cargo build --locked`, run `python3 tests/stdio_smoke.py target/debug/heeler`

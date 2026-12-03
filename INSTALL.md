@@ -86,6 +86,10 @@ claiming automatic wake-up. Model controls are optional; see
 
 ## Update or remove
 
+**First read [UPGRADING.md on the default branch](https://github.com/timothyhahn/heeler/blob/main/UPGRADING.md).**
+Apply all version entries between the installed and target versions, including
+post-release advisories. Keep the chosen target tag; use its installation commands.
+
 For an update, install the new tag through herdr, then repeat `pi install` with
 the new Git tag in the **same scope**. Do not remove and reinstall the Pi
 package: that discards resource selections. Preserve any existing Heeler MCP

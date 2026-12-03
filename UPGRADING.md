@@ -1,0 +1,72 @@
+# Upgrading Heeler
+
+Read this file on the [default branch](https://github.com/timothyhahn/heeler/blob/main/UPGRADING.md)
+**before updating**. It can include advisories discovered after a release.
+Apply every entry newer than your installed version through your chosen target,
+oldest first. This does not change which version you selected. Use that target's
+`INSTALL.md` for its installation commands and supported platforms.
+
+## Every upgrade
+
+- Use the same published tag for the native herdr plugin and harness resources.
+- Update in the existing installation scope. Preserve MCP arguments/environment,
+  project overrides and resource selections; do not remove/reinstall to upgrade.
+- Activate updated resources through the harness's supported lifecycle when safe.
+  In Pi, use `/reload` or a new session; reconnecting MCP alone does not refresh
+  an automatically registered executable. Do not inject reload commands or
+  interrupt workers on the human's behalf.
+- Refresh separately configured MCP executable paths after checking installation.
+- Keep notes, queues, receipts, archives, backups and conversations. Verify installed
+  versions and read-only discovery separately from live worker behavior.
+
+## 0.3.0 — Ordinary messages to busy Pi workers
+
+Update both the native plugin and receiving workers' Pi package to this version.
+Keep `extensions/heeler-messages.ts` enabled where receiving is wanted, without
+undoing intentional exclusions. Activate it normally in each receiving session.
+For custom state directories, start `heeler_message_receiver` with the actual
+`store_dir` returned by Heeler's `attention_list`, not a guessed default.
+
+Older servers do not honor the inbox: avoid mixed versions while using queuing.
+Queued messages bind to the inspected conversation. Queued is not delivered;
+delivered is not task completion. Missing receipts never justify automatic resend.
+Inspect and explicitly reconcile uncertain delivery before proceeding.
+
+Workstream notes remain format v3. The new mailbox/history are separate state;
+older versions neither drain nor reconcile them. Downgrading does not cancel
+pending messages. Inspect and deliberately cancel/reconcile them before retiring
+receivers; do not delete their files to make an upgrade or downgrade succeed.
+
+## 0.2.0 — Durable handoffs and notes format v3
+
+Refresh all Heeler writers before using v3. Reads accept formats v1/v2/v3 without
+rewriting; the first upgrading write retains a byte-exact pre-v3 backup. Older
+writers reject v3 rather than resetting it. Managed questions, replies, reports
+and archives are retained with their handoff; external report files are not copied.
+
+A pre-v3 backup is not an automatic downgrade path after newer work. Restoring it
+would discard that work's newer history. Leave notes, archives and backups alone.
+
+## 0.1.2 — Direct Pi registration
+
+Pi registers Rust directly; the old Python launcher is gone. For a separately
+configured launcher entry, replace only the launcher command/path with the verified
+native executable. Preserve remaining arguments, environment and scope; confirm
+before replacing a custom development binding. Rust uses `HEELER_HERDR_BIN`, not
+herdr's launch-only `HERDR_BIN_PATH`; preserve the selected herdr executable through
+that mapping. Pi's automatic binding performs it for you.
+
+## 0.1.1 — Conventional Pi resources
+
+When carrying forward resource filters from 0.1.0, translate a path-specific filter
+for `integrations/pi/mcp.ts` to `extensions/heeler.ts` while preserving its inclusion
+or exclusion intent. Empty selections remain disabled. The corrected Git package
+installs without npm; removing/reinstalling is not required.
+
+## Release preparation
+
+Review this file for every release. Add a version entry with required actions,
+compatibility/data changes and downgrade cautions—or explicitly say there are no
+special steps. Keep routine commands in `INSTALL.md`, not duplicated here. Include
+this file in packaged resources and link it from release notes. Do not rewrite
+published tags to backfill guidance; update the default-branch advisory instead.

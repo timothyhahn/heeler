@@ -20,6 +20,7 @@ PAYLOAD = (
     "LICENSE",
     "README.md",
     "INSTALL.md",
+    "UPGRADING.md",
     "package.json",
     "extensions/heeler.ts",
     "extensions/heeler-attention.ts",

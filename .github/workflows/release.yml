@@ -101,4 +101,4 @@ jobs:
           test "$(find release -name '*.sha256' | wc -l | tr -d ' ')" = 4
           gh release create "$RELEASE_TAG" release/* --verify-tag --prerelease \
             --title "Heeler $RELEASE_TAG preview" \
-            --notes "Prebuilt Linux (static musl) and macOS binaries for x86-64 and ARM64, with verified installation resources. Ask a Pi agent to install Heeler following https://github.com/$GH_REPO/blob/$RELEASE_TAG/INSTALL.md ."
+            --notes "Before upgrading, read https://github.com/$GH_REPO/blob/main/UPGRADING.md and apply the entries through $RELEASE_TAG. Prebuilt Linux (static musl) and macOS binaries for x86-64 and ARM64, with verified installation resources. Install the selected version following https://github.com/$GH_REPO/blob/$RELEASE_TAG/INSTALL.md ."
