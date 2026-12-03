@@ -21,6 +21,13 @@ oldest first. This does not change which version you selected. Use that target's
 
 ## 0.3.0 — Ordinary messages to busy Pi workers
 
+**Bootstrap caveat:** the 0.3.0 Pi receiver requires `HERDR_SESSION` in its launch
+environment. Some herdr default-session launches omit it, so the receiver remains
+inactive even when installation succeeds. Check the worker's receiver status and
+`agent_inspect` messaging capability; package discovery alone is not proof that
+busy queuing is available. Do not guess a session, type into the busy terminal,
+or resend to work around a missing receiver.
+
 Update both the native plugin and receiving workers' Pi package to this version.
 Keep `extensions/heeler-messages.ts` enabled where receiving is wanted, without
 undoing intentional exclusions. Activate it normally in each receiving session.
