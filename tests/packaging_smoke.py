@@ -499,7 +499,7 @@ def check_default_mcp(binary, root, env):
             "Read the project's" not in instructions
             and "# You are the lead" not in instructions
         )
-        assert len(client.call("tools/list", {})["tools"]) == 32
+        assert len(client.call("tools/list", {})["tools"]) == 33
         resources = client.call("resources/list", {})["resources"]
         assert [r["uri"] for r in resources] == ["heeler://lead"]
         contents = client.call("resources/read", {"uri": "heeler://lead"})["contents"]

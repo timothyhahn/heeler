@@ -804,6 +804,7 @@ def main():
                 "agent_message_reconcile",
                 "agent_move",
                 "agent_read",
+                "pane_read",
                 "agent_wait",
                 "agent_focus",
                 "workspace_rename",

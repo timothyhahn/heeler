@@ -2,6 +2,7 @@ mod agents;
 mod close;
 mod locations;
 mod moves;
+mod panes;
 mod renames;
 
 pub(crate) use agents::validate_prompt_text;
@@ -9,6 +10,7 @@ pub use agents::{AgentHandle, AgentTarget, PromptAcknowledgement, ReadSource, St
 pub use close::{ClosedTab, ClosedWorkspace};
 pub use locations::{Direction, OpenLocation, OpenedLocation};
 pub use moves::{AgentMoveReceipt, MoveReason, NativeLocation};
+pub use panes::PaneTarget;
 pub use renames::{RenamedTab, RenamedWorkspace, TabInfo, WorkspaceInfo};
 
 use crate::model::validate_session;
