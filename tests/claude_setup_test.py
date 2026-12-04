@@ -7,18 +7,20 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from typing import Any, cast
 
 SOURCE = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
     "claude_setup", SOURCE / "integrations/claude/setup.py"
 )
 assert spec is not None and spec.loader is not None
-setup = importlib.util.module_from_spec(spec)
+setup = cast(Any, importlib.util.module_from_spec(spec))
 spec.loader.exec_module(setup)
 
 SECRET = "sk-SYNTHETIC-secret-value"
@@ -124,7 +126,7 @@ class ClaudeSetupTests(unittest.TestCase):
             heeler=str(self.heeler), herdr_bin="herdr", state_dir=self.state,
             scope=None, skill_scope=None, project_dir=str(self.project),
             claude=str(self.claude), name="heeler", replace_command=None,
-            backup_dir=None,
+            backup_dir=None, keep_args=False,
         )  # fmt: skip
         values.update(changes)
         return setup.argparse.Namespace(**values)
@@ -177,6 +179,29 @@ class ClaudeSetupTests(unittest.TestCase):
                 "--backup-dir", str(self.backups), "--apply")  # fmt: skip
 
     # Fresh setup and scope.
+
+    @unittest.skipUnless(
+        os.environ.get("HEELER_TEST_BIN"), "actual exporter not supplied"
+    )
+    def test_actual_core_exporter_pairs_with_setup_without_starting_server(self):
+        binary = str(Path(os.environ["HEELER_TEST_BIN"]).resolve())
+        argv = self.argv("--scope", "project", "--apply")
+        argv[1] = binary
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = setup.main(argv, self.env)
+        self.assertEqual(code, 0, output.getvalue())
+        configured = json.loads((self.project / ".mcp.json").read_text())["mcpServers"][
+            "heeler"
+        ]
+        self.assertEqual(configured["command"], binary)
+        self.assertEqual(configured["args"], self.args)
+        expected = subprocess.check_output(
+            [binary, *self.args, "export", "bootstrap"], env=self.env
+        )
+        self.assertEqual(self.project_skill().read_bytes(), expected)
+        self.assertFalse(Path(self.state).exists())
+        self.assertFalse(self.user_skill().exists())
 
     def test_dry_run_exports_and_plans_without_writes(self):
         code, report = self.run_setup("--scope", "user")
@@ -320,7 +345,11 @@ class ClaudeSetupTests(unittest.TestCase):
         project = str(self.project)
         for data in (
             {"mcpServers": []},
+            {"mcpServers": None},
             {"projects": []},
+            {"projects": None},
+            {"projects": {project: None}},
+            {"projects": {project: {"mcpServers": None}}},
             {"projects": {project: "x"}},
             {"projects": {project: {"mcpServers": "x"}}},
             {"mcpServers": {"heeler": "x"}},
@@ -338,9 +367,20 @@ class ClaudeSetupTests(unittest.TestCase):
         self.assertIn("dangling", report["reason"])
         self.assertEqual(self.calls(), [])
 
+    def test_non_dangling_config_link_is_not_replaced_or_followed(self):
+        target = self.root / "other-config.json"
+        target.write_text(json.dumps({"mcpServers": {}}))
+        before = target.read_bytes()
+        self.config_path().symlink_to(target)
+        code, _ = self.run_setup("--scope", "user", "--apply")
+        self.assertEqual(code, 2)
+        self.assertTrue(self.config_path().is_symlink())
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(self.calls(), [])
+
     # Existing definitions and explicit replacement.
 
-    def test_project_scope_replacement_is_refused_as_unverified(self):
+    def test_project_scope_replacement_preserves_the_entry(self):
         mcp_json = self.project / ".mcp.json"
         entry = self.binding(self.old)
         mcp_json.write_text(json.dumps({"mcpServers": {"heeler": entry}}))
@@ -349,10 +389,58 @@ class ClaudeSetupTests(unittest.TestCase):
             "--scope", "project", "--replace-command", self.old,
             "--backup-dir", str(self.backups), "--apply",
         )  # fmt: skip
-        self.assertEqual(code, 2)
-        self.assertIn("not verified", report["reason"])
-        self.assertEqual(mcp_json.read_bytes(), before)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual((code, report["status"]), (0, "applied"), report)
+        expected = json.loads(before)
+        expected["mcpServers"]["heeler"]["command"] = str(self.heeler)
+        self.assertEqual(json.loads(mcp_json.read_text()), expected)
+        self.assertTrue(self.project_skill().exists())
+        self.assertFalse(self.user_skill().exists())
+
+    def test_local_scope_replacement_does_not_promote_the_skill(self):
+        entry = self.binding(self.old, env={"TOKEN": SECRET})
+        self.write_config(
+            {
+                "projects": {
+                    str(self.project): {
+                        "mcpServers": {"heeler": entry},
+                        "disabledMcpServers": ["heeler"],
+                    }
+                }
+            }
+        )
+        code, report = self.run_setup(
+            "--scope",
+            "local",
+            "--skill-scope",
+            "project",
+            "--replace-command",
+            self.old,
+            "--backup-dir",
+            str(self.backups),
+            "--apply",
+        )
+        self.assertEqual((code, report["status"]), (0, "applied"), report)
+        local = json.loads(self.config_path().read_text())["projects"][
+            str(self.project)
+        ]
+        self.assertEqual(
+            local["mcpServers"]["heeler"], dict(entry, command=str(self.heeler))
+        )
+        self.assertEqual(local["disabledMcpServers"], ["heeler"])
+        self.assertFalse(self.user_skill().exists())
+        self.assertTrue(self.project_skill().exists())
+
+    def test_explicit_command_update_can_keep_legacy_arguments(self):
+        entry = {"type": "stdio", "command": self.old, "env": {"TOKEN": SECRET}}
+        self.write_config({"mcpServers": {"heeler": entry}})
+        code, report = self.run_setup(*self.replace_args(), "--keep-args")
+        self.assertEqual((code, report["status"]), (0, "applied"), report)
+        self.assertEqual(
+            json.loads(self.config_path().read_text())["mcpServers"]["heeler"],
+            dict(entry, command=str(self.heeler)),
+        )
+        self.assertNotIn("args", report["mcp"])
+        self.assertNotIn(SECRET, json.dumps(report))
 
     def test_changed_definition_is_refused_without_explicit_pin(self):
         _, before = self.old_user_binding()
@@ -436,15 +524,25 @@ class ClaudeSetupTests(unittest.TestCase):
         self.old_user_binding()
         env = dict(self.env, FAKE_CLAUDE_FAIL="add-json")
         code, report = self.run_setup(*self.replace_args(), env=env)
-        self.assertEqual((code, report["status"]), (1, "failed"))
+        self.assertEqual((code, report["status"]), (1, "partial"))
         effects = report["effects"]
         self.assertEqual(effects["mcp"]["status"], "possibly_changed")
         self.assertIn("original was removed", effects["mcp"]["detail"])
-        self.assertIn("[redacted]", effects["mcp"]["detail"])
+        self.assertNotIn(SECRET, effects["mcp"]["detail"])
         self.assertTrue(Path(effects["recovery_copy"]).is_file())
         self.assertEqual(effects["skill"]["status"], "not_attempted")
         servers = json.loads(self.config_path().read_text())["mcpServers"]
         self.assertNotIn("heeler", servers)
+        self.assertEqual(len(self.calls("add-json")), 1)
+
+    def test_native_error_output_cannot_leak_short_preserved_values(self):
+        entry = self.binding(self.old, env={"TOKEN": "Z7!"})
+        self.write_config({"mcpServers": {"heeler": entry}})
+        code, report = self.run_setup(
+            *self.replace_args(), env=dict(self.env, FAKE_CLAUDE_FAIL="add-json")
+        )
+        self.assertEqual(code, 1)
+        self.assertNotIn("Z7!", json.dumps(report))
         self.assertEqual(len(self.calls("add-json")), 1)
 
     def test_remove_failure_reports_unchanged_entry(self):
@@ -481,6 +579,31 @@ class ClaudeSetupTests(unittest.TestCase):
         self.assertEqual(effects["mcp"]["status"], "changed")
         self.assertEqual(effects["skill"]["status"], "failed")
         self.assertEqual(self.user_skill().read_text(), "someone else\n")
+
+    def test_skill_error_after_publication_is_not_reported_as_unchanged(self):
+        args = self.namespace(scope="user")
+        result = setup.plan(args, self.env)
+        original = setup.write_skill
+
+        def publish_then_fail(path, data):
+            original(path, data)
+            raise OSError("injected post-publication error")
+
+        setup.write_skill = publish_then_fail
+        self.addCleanup(setattr, setup, "write_skill", original)
+        effects = setup.apply(args, result, self.env)
+        self.assertEqual(effects["skill"]["status"], "possibly_changed")
+        self.assertEqual(self.user_skill().read_text(), BOOTSTRAP)
+
+    def test_skill_added_in_another_scope_invalidates_the_plan(self):
+        args = self.namespace(scope="user")
+        result = setup.plan(args, self.env)
+        self.project_skill().parent.mkdir(parents=True)
+        self.project_skill().write_text(BOOTSTRAP)
+        with self.assertRaises(setup.Refused):
+            setup.apply(args, result, self.env)
+        self.assertEqual(self.calls("add-json"), [])
+        self.assertFalse(self.user_skill().exists())
 
     def test_writer_between_plan_and_apply_is_refused(self):
         self.write_config({"mcpServers": {"heeler": self.binding()}})

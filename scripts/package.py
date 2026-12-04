@@ -28,6 +28,8 @@ PAYLOAD = (
     "roles/lead/AGENTS.md",
     "roles/lead/README.md",
     "skills/heeler-lead/SKILL.md",
+    "integrations/claude/README.md",
+    "integrations/claude/setup.py",
     "integrations/pi/README.md",
     "integrations/pi/model-controls.ts",
     "integrations/pi/mcp.ts",

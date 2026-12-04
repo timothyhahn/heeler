@@ -47,14 +47,14 @@ def plain(value: object, what: str) -> str:
     return value
 
 
-def read_bounded(path: Path, limit: int, follow: bool = True) -> Optional[bytes]:
+def read_bounded(path: Path, limit: int, follow: bool = False) -> Optional[bytes]:
     """Return None when absent; refuse dangling links and non-regular files."""
     if not os.path.lexists(path):
         return None
-    if path.is_symlink() and not follow:
-        raise Refused(f"{path} is a symlink")
     if not path.exists():
         raise Refused(f"{path} is a dangling symlink")
+    if path.is_symlink() and not follow:
+        raise Refused(f"{path} is a symlink")
     if not path.is_file():
         raise Refused(f"{path} is not a regular file")
     with path.open("rb") as stream:
@@ -77,9 +77,9 @@ def parse_object(data: Optional[bytes], where: str) -> dict:
 
 
 def member(container: dict, key: str, where: str) -> dict:
-    value = container.get(key)
-    if value is None:
+    if key not in container:
         return {}
+    value = container[key]
     if not isinstance(value, dict):
         raise Refused(f"{where} is not an object; leaving it untouched")
     return value
@@ -142,22 +142,36 @@ def skill_state(base: Path) -> Optional[bytes]:
     return data
 
 
+def capture(argv, env, timeout, limit, cwd=None, stdin=None):
+    # Trusted native programs, bounded memory/time. Never log raw config CLI output.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        done = subprocess.run(
+            argv,
+            env=env,
+            cwd=cwd,
+            timeout=timeout,
+            input=None if stdin is None else stdin.encode("utf-8"),
+            stdin=subprocess.DEVNULL if stdin is None else None,
+            stdout=output,
+            stderr=errors,
+        )
+        output.seek(0)
+        errors.seek(0)
+        return done.returncode, output.read(limit + 1), errors.read(limit + 1)
+
+
 def export(heeler: str, options: list, kind: str, env: dict) -> bytes:
     try:
-        done = subprocess.run(
-            [heeler, *options, "export", kind],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=15,
+        code, output, _ = capture(
+            [heeler, *options, "export", kind], env, 15, MAX_EXPORT
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused(f"export {kind} could not run: {error}") from None
-    if done.returncode != 0:
-        raise Refused(f"export {kind} failed with status {done.returncode}")
-    if len(done.stdout) > MAX_EXPORT:
+    if code != 0:
+        raise Refused(f"export {kind} failed with status {code}")
+    if len(output) > MAX_EXPORT:
         raise Refused(f"export {kind} output is too large")
-    return done.stdout
+    return output
 
 
 def load_binding(data: bytes, heeler: str) -> dict:
@@ -190,28 +204,14 @@ def load_bootstrap(data: bytes) -> bytes:
     return data
 
 
-def string_values(value: object) -> list:
-    if isinstance(value, str):
-        return [value] if len(value) >= 4 else []
-    if isinstance(value, dict):
-        return [s for v in value.values() for s in string_values(v)]
-    if isinstance(value, list):
-        return [s for v in value for s in string_values(v)]
-    return []
-
-
-def private_values(entry: Optional[dict]) -> list:
-    """Values of preserved fields (env, headers, ...) that output must not show."""
-    kept = {
-        k: v for k, v in (entry or {}).items() if k not in ("type", "command", "args")
-    }
-    return string_values(kept)
-
-
 def plan_mcp(args, binding: dict, existing: dict) -> dict:
     if len(existing) > 1:
         raise Refused(f"'{args.name}' is configured in scopes {sorted(existing)}")
     if not existing:
+        if args.keep_args:
+            raise Refused(
+                "--keep-args requires an existing, explicitly pinned replacement"
+            )
         if not args.scope:
             raise Refused("no existing binding: choose --scope user, local or project")
         if args.replace_command:
@@ -223,10 +223,25 @@ def plan_mcp(args, binding: dict, existing: dict) -> dict:
     result = {"scope": scope, "before": entry}
     if entry.get("type", "stdio") != "stdio" or any(f in entry for f in REMOTE_FIELDS):
         raise Refused(f"existing {scope} server '{args.name}' is not a stdio binding")
-    if entry.get("args") != binding["args"]:
+    prior_args = entry.get("args", [])
+    if not isinstance(entry.get("command"), str) or not entry["command"]:
+        raise Refused("existing stdio command is invalid")
+    if not isinstance(prior_args, list) or not all(
+        isinstance(value, str) for value in prior_args
+    ):
+        raise Refused("existing stdio arguments are invalid")
+    if args.keep_args and not args.replace_command:
+        raise Refused("--keep-args requires an explicitly pinned --replace-command")
+    if args.replace_command is not None and (
+        args.replace_command != entry.get("command") or args.scope != scope
+    ):
+        raise Refused(
+            "pinned --replace-command/--scope do not match the existing entry"
+        )
+    if prior_args != binding["args"] and not args.keep_args:
         raise Refused(
             f"existing {scope} server '{args.name}' has different arguments; "
-            "export with its options or resolve it manually"
+            "export with its options or explicitly keep the current arguments"
         )
     if entry.get("command") == binding["command"]:
         return dict(result, action="unchanged", entry=entry)
@@ -236,22 +251,17 @@ def plan_mcp(args, binding: dict, existing: dict) -> dict:
             "replace only its command pass --scope, --replace-command with the "
             "current command, and --backup-dir"
         )
-    if args.replace_command != entry.get("command") or args.scope != scope:
-        raise Refused(
-            "pinned --replace-command/--scope do not match the existing entry"
-        )
-    if scope != "user":
-        # Only the user-scope remove/add-json sequence was verified against Claude.
-        raise Refused(f"replacing a {scope}-scope binding is not verified; resolve it")
     if not args.backup_dir:
         raise Refused("replacing a binding needs --backup-dir for a recovery copy")
     replacement = dict(copy.deepcopy(entry), command=binding["command"])
     return dict(result, action="replace", entry=replacement)
 
 
-def plan_skill(args, mcp_scope: str, bootstrap: bytes, project: Path, env) -> dict:
+def plan_skill(
+    args, mcp_scope: str, bootstrap: bytes, project: Path, env, states
+) -> dict:
     bases = skill_bases(project, env)
-    found = {s: d for s in SKILL_SCOPES if (d := skill_state(bases[s])) is not None}
+    found = {s: data for s, data in states.items() if data is not None}
     if len(found) > 1:
         raise Refused("a heeler-lead skill exists in both user and project scope")
     if found:
@@ -300,14 +310,17 @@ def plan(args, env: dict) -> dict:
     project = Path(args.project_dir).resolve()
     existing = mcp_entries(args.name, project, env)
     mcp = plan_mcp(args, binding, existing)
-    skill = plan_skill(args, mcp["scope"], bootstrap, project, env)
+    states = {
+        scope: skill_state(base) for scope, base in skill_bases(project, env).items()
+    }
+    skill = plan_skill(args, mcp["scope"], bootstrap, project, env, states)
     return {
         "project": project,
         "existing": existing,
         "mcp": mcp,
         "skill": skill,
         "bootstrap": bootstrap,
-        "secrets": private_values(mcp["before"]),
+        "skill_snapshot": states,
     }
 
 
@@ -318,8 +331,10 @@ def describe(result: dict, args) -> dict:
         "action": mcp["action"],
         "command": mcp["entry"]["command"],
     }
-    if mcp["action"] != "unchanged":
+    if mcp["action"] == "add":
         shown["args"] = mcp["entry"]["args"]
+    elif mcp["action"] == "replace":
+        shown["arguments"] = "preserved, not displayed"
     if mcp["before"] is not None:
         shown["existing_fields"] = sorted(mcp["before"])  # names only, never values
         shown["existing_command"] = mcp["before"].get("command")
@@ -328,27 +343,17 @@ def describe(result: dict, args) -> dict:
     return {"mcp": shown, "skill": result["skill"], "limits": LIMITS}
 
 
-def redact(text: str, values: list) -> str:
-    for value in sorted(values, key=len, reverse=True):
-        text = text.replace(value, "[redacted]")
-    return text[-500:]
-
-
-def claude(args, argv: list, project: Path, env: dict, values: list, stdin=None):
+def claude(args, argv: list, project: Path, env: dict, stdin=None):
     try:
-        done = subprocess.run(
-            [args.claude, *argv],
-            cwd=project,
-            env=env,
-            input=stdin,
-            stdin=None if stdin is not None else subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
+        code, output, _ = capture(
+            [args.claude, *argv], env, 60, 4096, cwd=project, stdin=stdin
         )
-    except (OSError, subprocess.SubprocessError) as error:
-        return None, redact(str(error), values)
-    return done.returncode, redact(done.stderr.strip() or done.stdout.strip(), values)
+    except (OSError, subprocess.SubprocessError):
+        return None, ""
+    # Only --version output is consumed; mutation output is deliberately withheld.
+    return code, output.decode("utf-8", errors="replace") if argv == [
+        "--version"
+    ] else ""
 
 
 def preflight(args, result: dict, env: dict) -> None:
@@ -358,7 +363,7 @@ def preflight(args, result: dict, env: dict) -> None:
                 "claude mcp add-json with stdin must run outside a Claude Code "
                 "session; run this from an ordinary shell"
             )
-        code, output = claude(args, ["--version"], result["project"], env, [])
+        code, output = claude(args, ["--version"], result["project"], env)
         found = re.match(r"(\d+)\.(\d+)\.(\d+)", output or "")
         if code != 0 or not found or tuple(map(int, found.groups())) < MIN_CLAUDE:
             raise Refused("Claude Code 2.1.327 or later is required")
@@ -366,9 +371,8 @@ def preflight(args, result: dict, env: dict) -> None:
     if mcp_entries(args.name, result["project"], env) != result["existing"]:
         raise Refused("Claude MCP configuration changed since planning; plan again")
     bases = skill_bases(result["project"], env)
-    current = skill_state(bases[result["skill"]["scope"]])
-    expected = None if result["skill"]["action"] == "add" else result["bootstrap"]
-    if current != expected:
+    current = {scope: skill_state(base) for scope, base in bases.items()}
+    if current != result["skill_snapshot"]:
         raise Refused("heeler-lead skill changed since planning; plan again")
 
 
@@ -424,30 +428,29 @@ def observed(args, result: dict, env: dict):
 
 
 def change_mcp(args, result: dict, env: dict, outcome: dict) -> bool:
-    mcp, project, values = result["mcp"], result["project"], result["secrets"]
+    mcp, project = result["mcp"], result["project"]
     scope = mcp["scope"]
     if mcp["action"] == "replace":
         outcome["recovery_copy"] = retain(args, result)
-        code, output = claude(
-            args, ["mcp", "remove", "--scope", scope, args.name], project, env, values
+        code, _ = claude(
+            args, ["mcp", "remove", "--scope", scope, args.name], project, env
         )
         now = observed(args, result, env)
         if code != 0 or now is not None:
             kept = now == mcp["before"]
             outcome["mcp"] = {
                 "status": "failed" if kept else "possibly_changed",
-                "detail": f"remove exited {code}: {output}; entry "
+                "detail": f"remove exited {code}; entry "
                 + ("unchanged" if kept else "absent, altered or unreadable")
                 + "; not re-added",
             }
             return False
     definition = json.dumps(mcp["entry"])
-    code, output = claude(
+    code, _ = claude(
         args,
         ["mcp", "add-json", "--scope", scope, args.name, "-"],
         project,
         env,
-        values,
         stdin=definition,
     )
     now = observed(args, result, env)
@@ -462,7 +465,7 @@ def change_mcp(args, result: dict, env: dict, outcome: dict) -> bool:
     removed = mcp["action"] == "replace"
     outcome["mcp"] = {
         "status": "failed" if now is None and not removed else "possibly_changed",
-        "detail": f"add-json exited {code}: {output}; entry now {state}"
+        "detail": f"add-json exited {code}; entry now {state}"
         + ("; the original was removed" if removed else ""),
     }
     return False
@@ -483,7 +486,7 @@ def write_skill(path: Path, data: bytes) -> None:
 def apply(args, result: dict, env: dict) -> dict:
     """Two separate effects; report each one's actual state."""
     preflight(args, result, env)
-    outcome = {"mcp": {"status": "unchanged"}, "skill": {"status": "unchanged"}}
+    outcome: dict = {"mcp": {"status": "unchanged"}, "skill": {"status": "unchanged"}}
     if result["mcp"]["action"] != "unchanged" and not change_mcp(
         args, result, env, outcome
     ):
@@ -494,9 +497,16 @@ def apply(args, result: dict, env: dict) -> dict:
             write_skill(Path(result["skill"]["path"]), result["bootstrap"])
             outcome["skill"] = {"status": "changed"}
         except OSError as error:
+            try:
+                current = read_bounded(Path(result["skill"]["path"]), MAX_EXPORT)
+                status = (
+                    "possibly_changed" if current == result["bootstrap"] else "failed"
+                )
+            except (OSError, Refused):
+                status = "possibly_changed"
             outcome["skill"] = {
-                "status": "failed",
-                "detail": error.strerror,
+                "status": status,
+                "detail": error.strerror or str(error),
                 "inspect": result["skill"]["path"],
             }
     return outcome
@@ -515,11 +525,16 @@ def main(argv=None, env=None) -> int:
     parser.add_argument("--name", default="heeler")
     parser.add_argument("--replace-command", help="pinned current command to replace")
     parser.add_argument("--backup-dir", help="private directory for a recovery copy")
+    parser.add_argument(
+        "--keep-args",
+        action="store_true",
+        help="explicitly preserve existing arguments during a pinned command-only update",
+    )
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     try:
         result = plan(args, env)
-        report = dict(status="planned", **describe(result, args))
+        report: dict = dict(status="planned", **describe(result, args))
         if not args.apply:
             print(json.dumps(report, indent=2))
             return 0
@@ -528,7 +543,7 @@ def main(argv=None, env=None) -> int:
         report["status"] = (
             "applied"
             if states <= {"changed", "unchanged"}
-            else ("partial" if "changed" in states else "failed")
+            else ("partial" if states & {"changed", "possibly_changed"} else "failed")
         )
         print(json.dumps(report, indent=2))
         return 0 if report["status"] == "applied" else 1

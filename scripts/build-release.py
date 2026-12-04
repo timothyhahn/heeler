@@ -87,12 +87,18 @@ def run_checks(
         "delegation_smoke",
         "packaging_smoke",
         "binding_smoke",
+        "claude_setup_test",
         "handoff_smoke",
     ]:
         command = [sys.executable, "-B", str(SOURCE / f"tests/{name}.py")]
-        if name != "installer_test":
+        if name not in ("installer_test", "claude_setup_test"):
             command.append(str(binary))
-        subprocess.run(command, cwd=scratch, env=env, check=True)
+        subprocess.run(
+            command,
+            cwd=scratch,
+            env={**env, "HEELER_TEST_BIN": str(binary)},
+            check=True,
+        )
     subprocess.run(
         ["node", "--test", str(SOURCE / "tests/pi_mcp_registration.test.mjs")],
         cwd=scratch,

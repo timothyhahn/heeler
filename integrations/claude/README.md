@@ -22,11 +22,11 @@ Not available:
 ## Install or upgrade (installing agent, ordinary shell)
 
 1. Install and check Heeler through herdr as in [INSTALL.md](../../INSTALL.md).
-   Use only the checked `binary` it reports.
+   Use the checked `binary` and `payload` paths it reports.
 2. Review the plan from the project directory Claude Code will run in:
 
    ```sh
-   python3 "$plugin_root/integrations/claude/setup.py" --heeler "$binary" \
+   python3 "$payload/integrations/claude/setup.py" --heeler "$binary" \
      --project-dir "$PWD" [--herdr-bin H] [--state-dir S] --scope user
    ```
 
@@ -59,7 +59,7 @@ Effects:
 
 The helper refuses, changing nothing, when:
 
-- a definition differs from the export;
+- a definition differs without an explicitly pinned command-only update;
 - a skill differs from the export, or exists in both scopes;
 - a container has the wrong type;
 - a path is a symlink or a dangling link where it must not be;
@@ -68,7 +68,7 @@ The helper refuses, changing nothing, when:
 
 These rechecks are a best-effort preflight; Claude offers no compare-and-swap.
 
-### Replacing the command of an existing user-scope server
+### Replacing an existing server's executable
 
 This happens only with explicit consent:
 
@@ -77,24 +77,37 @@ python3 .../setup.py --heeler "$binary" --project-dir "$PWD" --scope user \
   --replace-command /exact/current/heeler --backup-dir /private/dir --apply
 ```
 
-The existing entry must be a stdio server with arguments identical to the export.
-The helper then:
+Select its existing `user`, `local` or `project` scope explicitly. By default,
+arguments must match the export. For a command-only upgrade of a legacy binding,
+add `--keep-args` deliberately: its existing argument vector (including omitted
+arguments) is then preserved exactly, not replaced by the export's normalized
+profile options. This flag requires the expected prior command and scope; it is
+not a way to change profiles.
+
+The existing entry must be a stdio server. The helper then:
 
 1. writes a 0600 recovery copy of just that definition into the private backup
    directory;
-2. runs `claude mcp remove --scope user heeler`;
+2. runs `claude mcp remove --scope SCOPE heeler`;
 3. runs `add-json` with the same definition, changing only `command`;
 4. reads the result back.
 
-Environment values and other fields stay out of argv and output. Local- and
-project-scope replacement is refused as unverified. Remote, OAuth or header-bearing
+Environment values and other preserved fields stay out of argv and output; CLI
+mutation output is not echoed. User/local/project CLI replacement was checked with
+Claude Code 2.1.335 in isolated profiles, including unrelated data, disabled choices
+and file modes. This does not prove live activation. Remote, OAuth or header-bearing
 servers are never replaced.
 
 If a step fails, the report states each effect separately:
 - `changed`, `unchanged`, `failed`, `possibly_changed` or `not_attempted`;
 - the recovery copy's path.
 
-Nothing is retried or rolled back automatically. Resolve with the human.
+Nothing is retried or rolled back automatically. The recovery file contains a
+context record and its `definition`, not a directly addable MCP JSON wrapper; an
+installing agent can inspect the selected scope and recover that definition with
+the human's consent. It may contain private environment values: do not publish or
+commit it. A replacement is not atomic, and another writer can still race the
+native commands after preflight. Inspect actual state before any further action.
 
 ## Tests
 
