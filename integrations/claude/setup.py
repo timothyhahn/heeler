@@ -1,64 +1,87 @@
 #!/usr/bin/env python3
 """Plan or apply Heeler's Claude Code baseline: one MCP binding and the lead skill.
 
-Reads the JSON printed by `heeler [global options] export mcp`. Without --apply it
-only prints the plan. It never removes or reinstalls a server, never edits Claude's
-self-managed ~/.claude.json, and refuses anything it does not recognise as its own.
+Runs the already-checked Heeler executable's `export mcp` and `export bootstrap`
+with structured argv. Without --apply it only prints a plan. MCP configuration is
+changed only through Claude Code's documented `claude mcp` CLI; this helper never
+edits Claude's own configuration files. Anything unrecognised is refused.
 """
 
 import argparse
+import copy
 import json
 import os
+import re
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 
-SOURCE = Path(__file__).resolve().parent.parent.parent
-SKILL = SOURCE / "skills/heeler-lead/SKILL.md"
 SKILL_NAME = "heeler-lead"
 SCOPES = ("user", "local", "project")
+SKILL_SCOPES = ("user", "project")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+REMOTE_FIELDS = ("url", "headers", "headersHelper", "oauth")
+MIN_CLAUDE = (2, 1, 327)  # `claude mcp add-json NAME -` reads JSON from stdin.
+MAX_CONFIG = 32 * 1024 * 1024
+MAX_EXPORT = 1024 * 1024
 LIMITS = [
     "MCP pull, manual lead skill, attention list/bounded wait only",
     "ordinary messages: settled native input to an idle Claude pane; busy refused",
     "no busy delivery, idle wake, receipts or host-persisted delivery",
-    "new servers load in the next Claude Code session; nothing is activated live",
+    "new servers and skills load in the next Claude Code session",
 ]
 
 
 class Refused(Exception):
-    pass
+    """Nothing was changed."""
 
 
-def load_binding(text: str) -> dict:
-    try:
-        binding = json.loads(text)
-    except ValueError as error:
-        raise Refused(f"binding is not JSON: {error}") from None
-    if not isinstance(binding, dict) or set(binding) != {"command", "args"}:
-        raise Refused("binding must be exactly {command, args}")
-    command, args = binding["command"], binding["args"]
-    if not isinstance(command, str) or not os.path.isabs(command):
-        raise Refused("binding command must be an absolute path")
-    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise Refused("binding args must be a list of strings")
-    if not (os.path.isfile(command) and os.access(command, os.X_OK)):
-        raise Refused("binding command is not an executable file")
-    return {"command": command, "args": list(args)}
+def plain(value: object, what: str) -> str:
+    if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Refused(f"{what} must be a string without control characters")
+    return value
 
 
-def read_json(path: Path) -> Optional[dict]:
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
+def read_bounded(path: Path, limit: int, follow: bool = True) -> Optional[bytes]:
+    """Return None when absent; refuse dangling links and non-regular files."""
+    if not os.path.lexists(path):
         return None
+    if path.is_symlink() and not follow:
+        raise Refused(f"{path} is a symlink")
+    if not path.exists():
+        raise Refused(f"{path} is a dangling symlink")
+    if not path.is_file():
+        raise Refused(f"{path} is not a regular file")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise Refused(f"{path} is too large")
+    return data
+
+
+def parse_object(data: Optional[bytes], where: str) -> dict:
+    if data is None:
+        return {}
     try:
         value = json.loads(data)
     except ValueError:
-        raise Refused(f"cannot parse {path.name}; leaving it untouched") from None
+        raise Refused(f"cannot parse {where}; leaving it untouched") from None
     if not isinstance(value, dict):
-        raise Refused(f"unexpected {path.name} structure; leaving it untouched")
+        raise Refused(f"{where} is not a JSON object")
+    return value
+
+
+def member(container: dict, key: str, where: str) -> dict:
+    value = container.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise Refused(f"{where} is not an object; leaving it untouched")
     return value
 
 
@@ -69,200 +92,461 @@ def claude_config(env: dict) -> Path:
     return Path(env["HOME"]) / ".claude.json"
 
 
-def skills_dir(scope: str, project: Path, env: dict) -> Path:
-    if scope == "project":
-        return project / ".claude/skills"
-    base = env.get("CLAUDE_CONFIG_DIR") or str(Path(env["HOME"]) / ".claude")
-    return Path(base) / "skills"
+def skill_bases(project: Path, env: dict) -> dict:
+    user = env.get("CLAUDE_CONFIG_DIR") or str(Path(env["HOME"]) / ".claude")
+    return {"user": Path(user) / "skills", "project": project / ".claude/skills"}
 
 
-def servers(container: object) -> dict:
-    found = container.get("mcpServers") if isinstance(container, dict) else None
-    return found if isinstance(found, dict) else {}
-
-
-def existing_entries(name: str, project: Path, env: dict) -> dict:
-    """Read-only lookup of a server definition with this name in each scope."""
+def mcp_entries(name: str, project: Path, env: dict) -> dict:
+    """Read-only snapshot of the named server in every scope, with type checks."""
     found = {}
-    mcp_json = read_json(project / ".mcp.json") or {}
-    if name in servers(mcp_json):
-        found["project"] = servers(mcp_json)[name]
-    config = read_json(claude_config(env)) or {}
-    if name in servers(config):
-        found["user"] = servers(config)[name]
-    projects = config.get("projects")
-    if isinstance(projects, dict):
-        for key in dict.fromkeys((str(project), os.path.realpath(project))):
-            if name in servers(projects.get(key)):
-                found["local"] = servers(projects[key])[name]
-                break
+    mcp_json = read_bounded(project / ".mcp.json", MAX_CONFIG)
+    sources = {
+        "project": member(
+            parse_object(mcp_json, ".mcp.json"), "mcpServers", ".mcp.json mcpServers"
+        )
+    }
+    config = parse_object(read_bounded(claude_config(env), MAX_CONFIG), ".claude.json")
+    sources["user"] = member(config, "mcpServers", ".claude.json mcpServers")
+    projects = member(config, "projects", ".claude.json projects")
+    for key in dict.fromkeys((str(project), os.path.realpath(project))):
+        entry = member(projects, key, "project entry")
+        local = member(entry, "mcpServers", "project mcpServers")
+        if name in local:
+            sources["local"] = local
+            break
+    for scope, servers in sources.items():
+        if name in servers:
+            if not isinstance(servers[name], dict):
+                raise Refused(f"{scope} server '{name}' is not an object")
+            found[scope] = copy.deepcopy(servers[name])
     return found
 
 
-def own_binding(entry: object) -> bool:
-    return (
-        isinstance(entry, dict)
-        and entry.get("type", "stdio") == "stdio"
-        and isinstance(entry.get("command"), str)
-        and os.path.isabs(entry["command"])
-        and os.path.basename(entry["command"]) == "heeler"
-        and isinstance(entry.get("args"), list)
-    )
+def skill_state(base: Path) -> Optional[bytes]:
+    for parent in (base, *base.parents):
+        if os.path.lexists(parent):
+            if not parent.exists():
+                raise Refused(f"{parent} is a dangling symlink")
+            if not parent.is_dir():
+                raise Refused(f"{parent} is not a directory")
+            break
+    target = base / SKILL_NAME
+    if not os.path.lexists(target):
+        return None
+    if target.is_symlink() or not target.is_dir():
+        raise Refused(f"{target} is not a plain directory; leaving it")
+    data = read_bounded(target / "SKILL.md", MAX_EXPORT, follow=False)
+    if data is None:
+        raise Refused(f"{target} exists without SKILL.md; leaving it")
+    return data
 
 
-def plan_mcp(name, binding, scope, existing, claude, project) -> dict:
-    entry = existing.get(scope)
-    if entry is None:
-        definition = json.dumps({"type": "stdio", **binding})
-        argv = [claude, "mcp", "add-json", "--scope", scope, name, definition]
-        return {"action": "add", "argv": argv, "cwd": str(project)}
-    if not own_binding(entry):
-        raise Refused(f"existing {scope} server '{name}' is a custom binding")
+def export(heeler: str, options: list, kind: str, env: dict) -> bytes:
+    try:
+        done = subprocess.run(
+            [heeler, *options, "export", kind],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f"export {kind} could not run: {error}") from None
+    if done.returncode != 0:
+        raise Refused(f"export {kind} failed with status {done.returncode}")
+    if len(done.stdout) > MAX_EXPORT:
+        raise Refused(f"export {kind} output is too large")
+    return done.stdout
+
+
+def load_binding(data: bytes, heeler: str) -> dict:
+    binding = parse_object(data, "export mcp output")
+    if set(binding) != {"command", "args"}:
+        raise Refused("export mcp must be exactly {command, args}")
+    command = plain(binding["command"], "binding command")
+    if not (
+        os.path.isabs(command)
+        and os.path.exists(command)
+        and os.path.samefile(command, heeler)
+    ):
+        raise Refused("exported command is not the checked Heeler executable")
+    if not isinstance(binding["args"], list):
+        raise Refused("binding args must be a list")
+    args = [plain(a, "binding argument") for a in binding["args"]]
+    return {"type": "stdio", "command": command, "args": args}
+
+
+def load_bootstrap(data: bytes) -> bytes:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("export bootstrap is not UTF-8") from None
+    header = text.split("\n---\n", 1)[0]
+    if not text.startswith("---\n") or f"\nname: {SKILL_NAME}\n" not in header + "\n":
+        raise Refused("export bootstrap is not the heeler-lead skill")
+    if "\ndisable-model-invocation: true" not in header:
+        raise Refused("export bootstrap is not manual-only")
+    return data
+
+
+def string_values(value: object) -> list:
+    if isinstance(value, str):
+        return [value] if len(value) >= 4 else []
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in string_values(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in string_values(v)]
+    return []
+
+
+def private_values(entry: Optional[dict]) -> list:
+    """Values of preserved fields (env, headers, ...) that output must not show."""
+    kept = {
+        k: v for k, v in (entry or {}).items() if k not in ("type", "command", "args")
+    }
+    return string_values(kept)
+
+
+def plan_mcp(args, binding: dict, existing: dict) -> dict:
+    if len(existing) > 1:
+        raise Refused(f"'{args.name}' is configured in scopes {sorted(existing)}")
+    if not existing:
+        if not args.scope:
+            raise Refused("no existing binding: choose --scope user, local or project")
+        if args.replace_command:
+            raise Refused("--replace-command given but no existing binding was found")
+        return {"scope": args.scope, "action": "add", "entry": binding, "before": None}
+    ((scope, entry),) = existing.items()
+    if args.scope and args.scope != scope:
+        raise Refused(f"'{args.name}' already uses {scope} scope, not {args.scope}")
+    result = {"scope": scope, "before": entry}
+    if entry.get("type", "stdio") != "stdio" or any(f in entry for f in REMOTE_FIELDS):
+        raise Refused(f"existing {scope} server '{args.name}' is not a stdio binding")
     if entry.get("args") != binding["args"]:
         raise Refused(
-            f"existing {scope} server '{name}' has different args; export with "
-            "the same --herdr-bin/--state-dir options or resolve it manually"
+            f"existing {scope} server '{args.name}' has different arguments; "
+            "export with its options or resolve it manually"
         )
-    if entry["command"] == binding["command"]:
-        return {"action": "unchanged"}
-    if scope != "project":
+    if entry.get("command") == binding["command"]:
+        return dict(result, action="unchanged", entry=entry)
+    if args.replace_command is None:
         raise Refused(
-            f"Claude Code has no supported in-place update for a {scope}-scope "
-            "server and does not support editing ~/.claude.json; not removing "
-            "or re-adding it"
+            f"existing {scope} server '{args.name}' runs a different command; to "
+            "replace only its command pass --scope, --replace-command with the "
+            "current command, and --backup-dir"
         )
+    if args.replace_command != entry.get("command") or args.scope != scope:
+        raise Refused(
+            "pinned --replace-command/--scope do not match the existing entry"
+        )
+    if scope != "user":
+        # Only the user-scope remove/add-json sequence was verified against Claude.
+        raise Refused(f"replacing a {scope}-scope binding is not verified; resolve it")
+    if not args.backup_dir:
+        raise Refused("replacing a binding needs --backup-dir for a recovery copy")
+    replacement = dict(copy.deepcopy(entry), command=binding["command"])
+    return dict(result, action="replace", entry=replacement)
+
+
+def plan_skill(args, mcp_scope: str, bootstrap: bytes, project: Path, env) -> dict:
+    bases = skill_bases(project, env)
+    found = {s: d for s in SKILL_SCOPES if (d := skill_state(bases[s])) is not None}
+    if len(found) > 1:
+        raise Refused("a heeler-lead skill exists in both user and project scope")
+    if found:
+        ((scope, data),) = found.items()
+        if args.skill_scope and args.skill_scope != scope:
+            raise Refused(f"heeler-lead skill already uses {scope} scope")
+        if data != bootstrap:
+            raise Refused(
+                f"{scope} heeler-lead skill differs from the export; leaving it"
+            )
+        action = "unchanged"
+    else:
+        scope = args.skill_scope or {"user": "user", "project": "project"}.get(
+            mcp_scope
+        )
+        if not scope:
+            raise Refused(
+                "local MCP scope needs an explicit --skill-scope user|project"
+            )
+        action = "add"
     return {
-        "action": "update",
-        "file": str(project / ".mcp.json"),
-        "from": entry["command"],
-        "to": binding["command"],
+        "scope": scope,
+        "action": action,
+        "path": str(bases[scope] / SKILL_NAME / "SKILL.md"),
     }
-
-
-def plan_skill(scope: str, project: Path, env: dict) -> dict:
-    target = skills_dir(scope, project, env) / SKILL_NAME
-    if not target.exists():
-        return {"action": "add", "path": str(target / "SKILL.md")}
-    current = target / "SKILL.md"
-    if current.is_file() and current.read_bytes() == SKILL.read_bytes():
-        return {"action": "unchanged", "path": str(current)}
-    raise Refused(f"{target} exists with other content; leaving the custom skill")
 
 
 def plan(args, env: dict) -> dict:
+    plain(args.name, "server name")
+    if not NAME.match(args.name):
+        raise Refused("server name must be letters, digits, '-' or '_'")
+    heeler = plain(args.heeler, "--heeler")
+    if not (
+        os.path.isabs(heeler) and os.path.isfile(heeler) and os.access(heeler, os.X_OK)
+    ):
+        raise Refused("--heeler must be the absolute path of the checked executable")
+    options = []
+    for flag, value in (
+        ("--herdr-bin", args.herdr_bin),
+        ("--state-dir", args.state_dir),
+    ):
+        if value is not None:
+            options += [flag, plain(value, flag)]
+    binding = load_binding(export(heeler, options, "mcp", env), heeler)
+    bootstrap = load_bootstrap(export(heeler, options, "bootstrap", env))
     project = Path(args.project_dir).resolve()
-    binding = load_binding(args.binding_text)
-    existing = existing_entries(args.name, project, env)
-    if len(existing) > 1:
-        raise Refused(f"'{args.name}' is configured in scopes {sorted(existing)}")
-    scope = args.scope
-    if existing:
-        (current,) = existing
-        if scope and scope != current:
-            raise Refused(f"'{args.name}' already uses {current} scope, not {scope}")
-        scope = current
-    if not scope:
-        raise Refused("no existing binding: choose --scope user, local or project")
+    existing = mcp_entries(args.name, project, env)
+    mcp = plan_mcp(args, binding, existing)
+    skill = plan_skill(args, mcp["scope"], bootstrap, project, env)
     return {
-        "scope": scope,
-        "mcp": plan_mcp(args.name, binding, scope, existing, args.claude, project),
-        "skill": plan_skill(scope, project, env),
         "project": project,
-        "binding": binding,
+        "existing": existing,
+        "mcp": mcp,
+        "skill": skill,
+        "bootstrap": bootstrap,
+        "secrets": private_values(mcp["before"]),
     }
 
 
-def replace_command(path: Path, name: str, old: str, new: str) -> None:
-    before = path.read_bytes()
-    data = json.loads(before)
-    entry = data["mcpServers"][name]
-    if entry.get("command") != old:
-        raise Refused(f"{path.name} changed while planning; rerun")
-    entry["command"] = new
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".mcp.json.")
+def describe(result: dict, args) -> dict:
+    mcp = result["mcp"]
+    shown = {
+        "scope": mcp["scope"],
+        "action": mcp["action"],
+        "command": mcp["entry"]["command"],
+    }
+    if mcp["action"] != "unchanged":
+        shown["args"] = mcp["entry"]["args"]
+    if mcp["before"] is not None:
+        shown["existing_fields"] = sorted(mcp["before"])  # names only, never values
+        shown["existing_command"] = mcp["before"].get("command")
+    if mcp["action"] == "replace":
+        shown["backup_dir"] = args.backup_dir
+    return {"mcp": shown, "skill": result["skill"], "limits": LIMITS}
+
+
+def redact(text: str, values: list) -> str:
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
+    return text[-500:]
+
+
+def claude(args, argv: list, project: Path, env: dict, values: list, stdin=None):
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        os.chmod(temporary, path.stat().st_mode & 0o777)
-        # Compare-and-swap: refuse if another writer replaced the file meanwhile.
-        if path.read_bytes() != before:
-            raise Refused(f"{path.name} changed while updating; rerun")
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
-def write_skill(path: Path) -> None:
-    path.parent.mkdir(parents=True)  # FileExistsError if another writer won.
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".SKILL.md.")
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(SKILL.read_bytes())
-        os.chmod(temporary, 0o644)
-        os.link(temporary, path)  # Never clobbers an existing file.
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
-def apply(result: dict, name: str, env: dict) -> dict:
-    mcp, skill = result["mcp"], result["skill"]
-    if mcp["action"] == "add":
-        completed = subprocess.run(
-            mcp["argv"],
-            cwd=mcp["cwd"],
+        done = subprocess.run(
+            [args.claude, *argv],
+            cwd=project,
             env=env,
-            stdin=subprocess.DEVNULL,
+            input=stdin,
+            stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=60,
         )
-        if completed.returncode != 0:
-            raise RuntimeError(
-                f"claude mcp add-json failed ({completed.returncode}): "
-                + completed.stderr.strip()[:500]
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, redact(str(error), values)
+    return done.returncode, redact(done.stderr.strip() or done.stdout.strip(), values)
+
+
+def preflight(args, result: dict, env: dict) -> None:
+    if result["mcp"]["action"] in ("add", "replace"):
+        if env.get("CLAUDECODE") == "1":
+            raise Refused(
+                "claude mcp add-json with stdin must run outside a Claude Code "
+                "session; run this from an ordinary shell"
             )
-    elif mcp["action"] == "update":
-        replace_command(Path(mcp["file"]), name, mcp["from"], mcp["to"])
-    if skill["action"] == "add":
-        write_skill(Path(skill["path"]))
-    return {"mcp": mcp["action"], "skill": skill["action"]}
+        code, output = claude(args, ["--version"], result["project"], env, [])
+        found = re.match(r"(\d+)\.(\d+)\.(\d+)", output or "")
+        if code != 0 or not found or tuple(map(int, found.groups())) < MIN_CLAUDE:
+            raise Refused("Claude Code 2.1.327 or later is required")
+    # Best-effort recheck only: the client offers no compare-and-swap.
+    if mcp_entries(args.name, result["project"], env) != result["existing"]:
+        raise Refused("Claude MCP configuration changed since planning; plan again")
+    bases = skill_bases(result["project"], env)
+    current = skill_state(bases[result["skill"]["scope"]])
+    expected = None if result["skill"]["action"] == "add" else result["bootstrap"]
+    if current != expected:
+        raise Refused("heeler-lead skill changed since planning; plan again")
+
+
+def retain(args, result: dict) -> str:
+    """Private exclusive recovery copy of the one definition being replaced."""
+    directory = Path(args.backup_dir)
+    try:
+        if not directory.is_absolute():
+            raise Refused("--backup-dir must be absolute")
+        if os.path.lexists(directory):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                raise Refused("--backup-dir must be a directory you own, not a link")
+            if info.st_mode & 0o077:
+                raise Refused("--backup-dir must not be accessible to others")
+        else:
+            directory.mkdir(mode=0o700, parents=True)
+            os.chmod(directory, 0o700)  # Only the directory created here.
+        stamp = time.strftime("%Y%m%dT%H%M%S")
+        path = (
+            directory / f"{args.name}-{result['mcp']['scope']}-{stamp}-"
+            f"{secrets.token_hex(4)}.json"
+        )
+        record = {
+            "scope": result["mcp"]["scope"],
+            "name": args.name,
+            "project": str(result["project"]),
+            "definition": result["mcp"]["before"],
+        }
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        handle = os.open(path, flags, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(record, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        directory_handle = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(directory_handle)
+        finally:
+            os.close(directory_handle)
+        return str(path)
+    except OSError as error:
+        raise Refused(f"cannot retain a recovery copy: {error.strerror}") from None
+
+
+def observed(args, result: dict, env: dict):
+    try:
+        return mcp_entries(args.name, result["project"], env).get(
+            result["mcp"]["scope"]
+        )
+    except (Refused, OSError) as error:
+        return error
+
+
+def change_mcp(args, result: dict, env: dict, outcome: dict) -> bool:
+    mcp, project, values = result["mcp"], result["project"], result["secrets"]
+    scope = mcp["scope"]
+    if mcp["action"] == "replace":
+        outcome["recovery_copy"] = retain(args, result)
+        code, output = claude(
+            args, ["mcp", "remove", "--scope", scope, args.name], project, env, values
+        )
+        now = observed(args, result, env)
+        if code != 0 or now is not None:
+            kept = now == mcp["before"]
+            outcome["mcp"] = {
+                "status": "failed" if kept else "possibly_changed",
+                "detail": f"remove exited {code}: {output}; entry "
+                + ("unchanged" if kept else "absent, altered or unreadable")
+                + "; not re-added",
+            }
+            return False
+    definition = json.dumps(mcp["entry"])
+    code, output = claude(
+        args,
+        ["mcp", "add-json", "--scope", scope, args.name, "-"],
+        project,
+        env,
+        values,
+        stdin=definition,
+    )
+    now = observed(args, result, env)
+    if code == 0 and now == mcp["entry"]:
+        outcome["mcp"] = {"status": "changed", "detail": f"{mcp['action']} verified"}
+        return True
+    state = (
+        "absent"
+        if now is None
+        else ("matches the plan" if now == mcp["entry"] else "unexpected or unreadable")
+    )
+    removed = mcp["action"] == "replace"
+    outcome["mcp"] = {
+        "status": "failed" if now is None and not removed else "possibly_changed",
+        "detail": f"add-json exited {code}: {output}; entry now {state}"
+        + ("; the original was removed" if removed else ""),
+    }
+    return False
+
+
+def write_skill(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True)  # FileExistsError if another writer won.
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".SKILL.md.")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        os.chmod(temporary, 0o644)
+        os.link(temporary, path)  # Never clobbers an existing file.
+    finally:
+        os.unlink(temporary)
+
+
+def apply(args, result: dict, env: dict) -> dict:
+    """Two separate effects; report each one's actual state."""
+    preflight(args, result, env)
+    outcome = {"mcp": {"status": "unchanged"}, "skill": {"status": "unchanged"}}
+    if result["mcp"]["action"] != "unchanged" and not change_mcp(
+        args, result, env, outcome
+    ):
+        outcome["skill"] = {"status": "not_attempted"}
+        return outcome
+    if result["skill"]["action"] == "add":
+        try:
+            write_skill(Path(result["skill"]["path"]), result["bootstrap"])
+            outcome["skill"] = {"status": "changed"}
+        except OSError as error:
+            outcome["skill"] = {
+                "status": "failed",
+                "detail": error.strerror,
+                "inspect": result["skill"]["path"],
+            }
+    return outcome
 
 
 def main(argv=None, env=None) -> int:
     env = dict(os.environ if env is None else env)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binding", required=True, help="export JSON file, or -")
-    parser.add_argument("--scope", choices=SCOPES)
+    parser.add_argument("--heeler", required=True, help="checked Heeler executable")
+    parser.add_argument("--herdr-bin", help="Heeler global option to export with")
+    parser.add_argument("--state-dir", help="Heeler global option to export with")
+    parser.add_argument("--scope", choices=SCOPES, help="MCP configuration scope")
+    parser.add_argument("--skill-scope", choices=SKILL_SCOPES)
     parser.add_argument("--project-dir", default=".")
     parser.add_argument("--claude", default="claude", help="Claude Code executable")
     parser.add_argument("--name", default="heeler")
+    parser.add_argument("--replace-command", help="pinned current command to replace")
+    parser.add_argument("--backup-dir", help="private directory for a recovery copy")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if args.binding == "-":
-            args.binding_text = sys.stdin.read()
-        else:
-            args.binding_text = Path(args.binding).read_text(encoding="utf-8")
         result = plan(args, env)
-        report = {
-            "status": "planned",
-            "scope": result["scope"],
-            "mcp": result["mcp"],
-            "skill": result["skill"],
-            "limits": LIMITS,
-        }
-        if args.apply:
-            report["applied"] = apply(result, args.name, env)
-            report["status"] = "applied"
+        report = dict(status="planned", **describe(result, args))
+        if not args.apply:
+            print(json.dumps(report, indent=2))
+            return 0
+        report["effects"] = apply(args, result, env)
+        states = {report["effects"][k]["status"] for k in ("mcp", "skill")}
+        report["status"] = (
+            "applied"
+            if states <= {"changed", "unchanged"}
+            else ("partial" if "changed" in states else "failed")
+        )
         print(json.dumps(report, indent=2))
-        return 0
+        return 0 if report["status"] == "applied" else 1
     except Refused as error:
-        print(json.dumps({"status": "refused", "reason": str(error)}, indent=2))
+        print(
+            json.dumps(
+                {"status": "refused", "reason": str(error), "changed": "nothing"},
+                indent=2,
+            )
+        )
         return 2
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        print(json.dumps({"status": "error", "reason": str(error)}, indent=2))
+    except OSError as error:  # Raised only before any effect is attempted.
+        print(
+            json.dumps(
+                {"status": "error", "reason": error.strerror, "changed": "nothing"},
+                indent=2,
+            )
+        )
         return 1
 
 

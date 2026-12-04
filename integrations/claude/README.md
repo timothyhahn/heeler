@@ -1,72 +1,102 @@
 # Claude Code baseline
 
-Claude Code uses the same Heeler MCP server and the shared manual `heeler-lead`
-skill as other harnesses. There is no plugin, hook, monitor or channel in this
-baseline, and nothing here changes Claude's model, authentication, sandbox or
-permission settings.
+Claude Code uses the same Heeler MCP server and the canonical manual
+`heeler-lead` bootstrap skill as other harnesses. There is no plugin, hook,
+monitor or channel in this baseline. Nothing here changes Claude's model,
+authentication, sandbox, permission or server enable/disable settings.
 
 ## What works
 
 - Workstreams, handoffs, questions/replies and reports through Heeler MCP tools.
 - Attention through `attention_list` and bounded `attention_wait`.
-- The human selects the lead role by running `/heeler-lead`; it reads
+- The human selects the lead role by running `/heeler-lead`. That skill reads
   `heeler://lead` through the MCP connection. Installation assigns no role.
 - `agent_prompt` to a Claude worker uses settled native input while it is idle.
 
-Not available: sending to a busy Claude worker (refused, not typed into the
-terminal), idle wake-ups, delivery receipts or host-persisted delivery evidence.
-MCP tool calls follow the user's existing Claude permission rules.
+Not available:
 
-## Install or upgrade (installing agent)
+- sending to a busy Claude worker (refused, never typed into the terminal);
+- idle wake-ups;
+- delivery receipts or host-persisted delivery evidence.
+
+## Install or upgrade (installing agent, ordinary shell)
 
 1. Install and check Heeler through herdr as in [INSTALL.md](../../INSTALL.md).
-   Keep the verified `binary` and the `plugin_root` it reports.
-2. Export the binding with the same global options the human uses (for example
-   an existing `--herdr-bin` or `--state-dir`):
+   Use only the checked `binary` it reports.
+2. Review the plan from the project directory Claude Code will run in:
 
    ```sh
-   "$binary" export mcp > /path/to/heeler-binding.json
+   python3 "$plugin_root/integrations/claude/setup.py" --heeler "$binary" \
+     --project-dir "$PWD" [--herdr-bin H] [--state-dir S] --scope user
    ```
 
-3. Review the plan from the project directory Claude Code will run in. It
-   reads the existing configuration and changes nothing:
+   The helper runs `"$binary" [options] export mcp` and `export bootstrap`. They
+   print the server definition and the skill without touching Heeler state. Pass the
+   human's existing `--herdr-bin`/`--state-dir` choices, if any.
+3. Re-run with `--apply` when the plan is what the human wants. Claude Code
+   2.1.327 or later is required, because the server JSON goes through stdin.
+   Run it outside any Claude Code session: Claude's docs require that, and
+   `CLAUDECODE=1` is refused. New servers and skills load in the next Claude
+   Code session, and project-scope servers also need the human's approval there.
 
-   ```sh
-   python3 "$plugin_root/integrations/claude/setup.py" \
-     --binding /path/to/heeler-binding.json --project-dir "$PWD"
-   ```
+Scope:
 
-   A fresh setup needs `--scope user`, `local` or `project`. An existing `heeler`
-   server keeps its scope; asking for a different one is refused.
-4. Re-run with `--apply` when the plan is what the human wants. Then tell the
-   human that new MCP servers and skills load in the next Claude Code session.
-   Project-scope servers also need the human's approval when Claude starts.
+- MCP scope (`--scope user|local|project`) and skill scope (`--skill-scope
+  user|project`) are separate.
+- An existing server or skill keeps its own scope, and a conflicting request is
+  refused.
+- A fresh user or project server defaults to the same skill scope.
+- A fresh local server needs an explicit `--skill-scope`; it is never promoted to
+  user scope implicitly.
 
-What `--apply` does:
+Effects:
 
-- A new server is added with `claude mcp add-json --scope SCOPE heeler JSON`.
-- The skill is copied byte-for-byte to `~/.claude/skills/heeler-lead/` (user or
-  local scope; honours `CLAUDE_CONFIG_DIR`) or `.claude/skills/heeler-lead/`
-  (project scope).
-- An unchanged server and skill are left alone.
-- Upgrades change only the `command` of a project-scope `.mcp.json` entry whose
-  command is an absolute `heeler` executable and whose arguments match the
-  export. Its environment, other fields and unrelated servers stay as they were.
+- A new server is added with `claude mcp add-json --scope SCOPE heeler -`, with the
+  JSON on stdin.
+- The skill bytes come from `export bootstrap` and are never written over an
+  existing file.
+- An identical definition or skill is left alone.
 
-It refuses, changing nothing, when:
+The helper refuses, changing nothing, when:
 
-- the server is a custom binding or is configured in more than one scope;
-- its arguments differ from the export;
-- a different `heeler-lead` skill already exists;
-- configuration cannot be parsed.
+- a definition differs from the export;
+- a skill differs from the export, or exists in both scopes;
+- a container has the wrong type;
+- a path is a symlink or a dangling link where it must not be;
+- a name or option contains flags or control characters;
+- the configuration changed between planning and applying.
 
-Resolve those with the human; the helper never removes or reinstalls a server.
+These rechecks are a best-effort preflight; Claude offers no compare-and-swap.
 
-**User and local scope upgrades are refused.** Claude Code offers no in-place
-MCP update command, and it manages `~/.claude.json` itself. The helper does not
-remove and re-add the server to get around this. Report the refusal to the human.
+### Replacing the command of an existing user-scope server
+
+This happens only with explicit consent:
+
+```sh
+python3 .../setup.py --heeler "$binary" --project-dir "$PWD" --scope user \
+  --replace-command /exact/current/heeler --backup-dir /private/dir --apply
+```
+
+The existing entry must be a stdio server with arguments identical to the export.
+The helper then:
+
+1. writes a 0600 recovery copy of just that definition into the private backup
+   directory;
+2. runs `claude mcp remove --scope user heeler`;
+3. runs `add-json` with the same definition, changing only `command`;
+4. reads the result back.
+
+Environment values and other fields stay out of argv and output. Local- and
+project-scope replacement is refused as unverified. Remote, OAuth or header-bearing
+servers are never replaced.
+
+If a step fails, the report states each effect separately:
+- `changed`, `unchanged`, `failed`, `possibly_changed` or `not_attempted`;
+- the recovery copy's path.
+
+Nothing is retried or rolled back automatically. Resolve with the human.
 
 ## Tests
 
-`python3 tests/claude_setup_test.py` uses a fake Claude CLI, fake executables and
+`python3 tests/claude_setup_test.py` uses fake Claude and Heeler executables and
 temporary directories only.
