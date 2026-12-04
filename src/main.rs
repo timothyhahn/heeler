@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use heeler::{
     assets,
+    binding::McpBinding,
     herdr::Herdr,
     mcp::Heeler,
     messages::{self, PiIdentity, ReceiverAccess},
@@ -29,7 +30,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print portable instructions without accessing coordination state or herdr.
+    /// Print portable instructions or a native MCP binding without accessing state or herdr.
     Export {
         #[arg(value_enum)]
         format: ExportFormat,
@@ -60,6 +61,8 @@ enum AttentionAudience {
 enum ExportFormat {
     Lead,
     Skill,
+    Bootstrap,
+    Mcp,
 }
 
 #[derive(ClapArgs)]
@@ -85,8 +88,8 @@ impl From<ReceiverArgs> for ReceiverAccess {
 #[derive(Subcommand)]
 enum ReceiverCommand {
     Register {
-        #[arg(long)]
-        session: String,
+        #[arg(long, env = "HERDR_SESSION")]
+        session: Option<String>,
         #[arg(long)]
         pane_id: String,
         #[arg(long)]
@@ -124,14 +127,17 @@ enum ReceiverCommand {
     },
 }
 
-fn state_store(path: Option<PathBuf>) -> Result<Store> {
-    let directory = match path {
+fn state_directory(path: Option<PathBuf>) -> Result<PathBuf> {
+    Ok(match path {
         Some(path) => path,
         None => dirs::data_local_dir()
             .context("no local data directory; specify --state-dir")?
             .join("heeler"),
-    };
-    Ok(Store::new(directory))
+    })
+}
+
+fn state_store(path: Option<PathBuf>) -> Result<Store> {
+    Ok(Store::new(state_directory(path)?))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -161,9 +167,13 @@ fn receiver(store: Store, herdr: Herdr, action: ReceiverCommand) -> Result<()> {
                 session_id: pi_session_id,
                 session_file: pi_session_file,
             };
-            print_json(&runtime()?.block_on(messages::register(
-                store, &herdr, &session, &pane_id, identity,
-            ))?)
+            print_json(&runtime()?.block_on(async {
+                // Reject invalid caller context before discovering a default.
+                identity.validate()?;
+                heeler::model::validate_pane_id(&pane_id)?;
+                let session = herdr.resolve_local_session(session.as_deref()).await?;
+                messages::register(store, &herdr, &session, &pane_id, identity).await
+            })?)
         }
         ReceiverCommand::Poll { receiver } => print_json(&store.receiver_poll(&receiver.into())?),
         ReceiverCommand::Claim {
@@ -210,10 +220,19 @@ fn main() -> Result<()> {
         Some(Command::Export { format }) => {
             let mut output = io::stdout().lock();
             match format {
-                ExportFormat::Lead => assets::write_lead(&mut output),
-                ExportFormat::Skill => assets::write_skill(&mut output),
+                ExportFormat::Lead => assets::write_lead(&mut output)?,
+                ExportFormat::Skill => assets::write_skill(&mut output)?,
+                ExportFormat::Bootstrap => assets::write_bootstrap(&mut output)?,
+                ExportFormat::Mcp => {
+                    let binding = McpBinding::new(
+                        &std::env::current_exe()?,
+                        &args.herdr_bin,
+                        &state_directory(args.state_dir)?,
+                    )?;
+                    serde_json::to_writer(&mut output, &binding)?;
+                    output.write_all(b"\n")?;
+                }
             }
-            .context("could not export instructions to stdout")?;
             output
                 .flush()
                 .context("could not flush exported instructions")?;
@@ -256,7 +275,7 @@ mod tests {
     #[test]
     fn static_exports_are_optional_and_reject_extra_controls() {
         assert!(Args::try_parse_from(["heeler"]).unwrap().command.is_none());
-        for name in ["lead", "skill"] {
+        for name in ["lead", "skill", "bootstrap", "mcp"] {
             assert!(matches!(
                 Args::try_parse_from(["heeler", "export", name])
                     .unwrap()

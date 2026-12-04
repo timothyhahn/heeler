@@ -33,7 +33,7 @@ interface ReceiverOptions {
 	binary: string;
 	herdr: string;
 	stateDir?: string;
-	session: string;
+	session?: string;
 	pane: string;
 	identity: Identity;
 	isCurrent(): boolean;
@@ -91,8 +91,8 @@ export class MessageReceiver {
 		if (this.running || this.abort.signal.aborted) throw new Error("Create a fresh receiver after stopping");
 		this.running = true;
 		try {
-			const fields = [`--session=${this.options.session}`, `--pane-id=${this.options.pane}`,
-				`--pi-session-id=${this.options.identity.session_id}`];
+			const fields = [`--pane-id=${this.options.pane}`, `--pi-session-id=${this.options.identity.session_id}`];
+			if (this.options.session !== undefined) fields.push(`--session=${this.options.session}`);
 			if (this.options.identity.session_file) fields.push(`--pi-session-file=${this.options.identity.session_file}`);
 			// Herdr's managed integration may report this session later in the same
 			// startup event. This registration loop runs outside that event's await.
@@ -279,7 +279,7 @@ export default function messages(pi: ExtensionAPI) {
 	async function start(ctx: ExtensionContext, stateDir?: string, signal?: AbortSignal): Promise<void> {
 		const session = process.env.HERDR_SESSION;
 		const pane = process.env.HERDR_PANE_ID;
-		if (process.env.HERDR_ENV !== "1" || !session || !pane) throw new Error("No explicit herdr launch context; this conversation cannot register a receiver");
+		if (process.env.HERDR_ENV !== "1" || !pane) throw new Error("No herdr pane launch context; this conversation cannot register a receiver");
 		if (signal?.aborted) throw new Error("Receiver startup cancelled");
 		const generation = ++epoch;
 		pending?.abort();
@@ -338,7 +338,7 @@ export default function messages(pi: ExtensionAPI) {
 		preference = saved?.session_id === ctx.sessionManager.getSessionId() ? saved.preference : undefined;
 		selectedStateDir = saved?.session_id === ctx.sessionManager.getSessionId() ? saved.state_dir : undefined;
 		if (preference === "disabled") return;
-		if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_SESSION || !process.env.HERDR_PANE_ID) return;
+		if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) return;
 		// Do not await herdr's session report and block later startup handlers.
 		const startup = start(ctx, selectedStateDir);
 		const generation = epoch;

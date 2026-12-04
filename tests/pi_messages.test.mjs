@@ -246,7 +246,8 @@ test("extension factory is inert; session startup restores an offline queue thro
 	const handlers = new Map(), messages = [], entries = [], branch = [];
 	let tool;
 	const env = Object.fromEntries(["HERDR_SESSION", "HERDR_PANE_ID", "HERDR_ENV", "HEELER_HERDR_BIN", "HEELER_STATE_DIR"].map((key) => [key, process.env[key]]));
-	Object.assign(process.env, { HERDR_SESSION: "default", HERDR_PANE_ID: "w1:p1", HERDR_ENV: "1", HEELER_HERDR_BIN: join(f.root, "herdr"), HEELER_STATE_DIR: join(f.root, "state") });
+	Object.assign(process.env, { HERDR_PANE_ID: "w1:p1", HERDR_ENV: "1", HEELER_HERDR_BIN: join(f.root, "herdr"), HEELER_STATE_DIR: join(f.root, "state") });
+	delete process.env.HERDR_SESSION;
 	f.closers.push(async () => {
 		await handlers.get("session_shutdown")();
 		for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -273,4 +274,6 @@ test("extension factory is inert; session startup restores an offline queue thro
 	assert.deepEqual(messages[0].options, { triggerTurn: true, deliverAs: "followUp" });
 	assert.equal(messages[0].message.customType, "heeler-message");
 	assert.equal(messages[0].message.details.message_id, receipt.message_id);
+	assert.ok(JSON.parse(readFileSync(join(f.root, "native.json"))).calls.some((args) => JSON.stringify(args) === JSON.stringify(["session", "list", "--json"])),
+		"Missing launch session is resolved from native metadata, not guessed");
 });

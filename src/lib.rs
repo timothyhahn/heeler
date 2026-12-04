@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod assignment;
+pub mod binding;
 pub mod handoff;
 pub mod herdr;
 pub mod mcp;

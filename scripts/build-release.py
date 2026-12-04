@@ -86,6 +86,7 @@ def run_checks(
         "stdio_smoke",
         "delegation_smoke",
         "packaging_smoke",
+        "binding_smoke",
         "handoff_smoke",
     ]:
         command = [sys.executable, "-B", str(SOURCE / f"tests/{name}.py")]

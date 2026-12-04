@@ -132,7 +132,17 @@ remove any separately configured Heeler MCP entry, then run
 
 ## Other harnesses
 
-Register the discovered native `binary` as a local stdio MCP server through the
-harness's supported mechanism, and update its binding when installing a new
-native generation. Use the bundled `lead_instructions`; do not install Pi for
-another harness. Preserve existing settings and resolve paths for the human.
+Use the native installation check's verified `binary`. Invoke that executable
+with the selected existing global options **before** `export mcp` to render its
+client-neutral JSON stdio definition (`command` and literal `args`). For example,
+include the existing `--herdr-bin` and `--state-dir` selections; do not guess a new
+profile. Exporting a definition does not verify installation or modify client
+configuration, coordination files, or native sessions.
+
+Apply the definition through the harness's supported MCP mechanism, preserving
+scope, existing environment/arguments, custom bindings and unrelated servers.
+Refresh its executable binding after native generation updates. The installing
+agent resolves these paths and configuration; the human does not fill in JSON.
+Use `export bootstrap` for the shared manual skill that reads `heeler://lead`;
+`export skill` remains the full portable role for standalone use. Do not install Pi
+for another harness or change its model, authentication, sandbox or approval defaults.

@@ -1,5 +1,6 @@
 mod agents;
 mod close;
+mod context;
 mod locations;
 mod moves;
 mod panes;

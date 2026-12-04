@@ -140,6 +140,35 @@ Do not use dangerous development-channel flags, silent headless/background-sessi
 substitution, mid-turn steering, permission approval or a new hosted workflow engine.
 A denied operation is not rerouted through another harness.
 
+## Baseline binding export
+
+`heeler [existing global options] export mcp` prints one JSON stdio server definition:
+
+```json
+{"command":"/absolute/verified/heeler","args":["--herdr-bin","selected-herdr","--state-dir","/absolute/selected/state"]}
+```
+
+It describes that executable and selected native/state scope; it does not read or
+write coordination files, contact herdr, inspect credentials, or modify client
+configuration. Paths used for the executable and state directory are absolute;
+argv remains structured, never a shell command. This export is not installation
+verification: use the native install check first. It never exports arbitrary secrets
+from a parent's environment.
+
+Clients add only their native envelope or CLI syntax around this definition. Claude
+can consume it through its supported MCP JSON configuration/add-json path; Codex
+uses the same command/argv in its native MCP configuration. Preserve existing scope,
+arguments, environment and unrelated servers; never blindly replace a custom binding
+or remove/reinstall a resource package. Installation distinguishes a deliberately
+approved update of a stdio server definition from uninstalling a resource package;
+any native CLI replacement must be explicit, scoped, field-preserving and honest
+about partial effects, never an implicit retry or remote-auth reset.
+
+`export bootstrap` emits the shared manual skill that reads `heeler://lead`; use
+that for client skill installation. `export skill` remains the full portable role
+for standalone use. Neither is a second Claude/Codex copy of lead policy, and
+changing canonical server instructions need not rewrite a client's bootstrap skill.
+
 ## Ownership and verification
 
 Parent owns shared Rust/MCP/CLI contracts, migration, canonical role and release

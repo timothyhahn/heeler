@@ -7,7 +7,9 @@ setup and updates.
 ## Ordinary messages to busy workers
 
 Inside herdr, `heeler-messages.ts` registers a receiver only after native metadata
-matches that Pi conversation. It uses stock Pi's public follow-up API, not terminal
+matches that Pi conversation. If launch metadata omits `HERDR_SESSION`, Rust resolves
+the native server's explicitly marked default and still verifies the conversation;
+it never guesses from focus. It uses stock Pi's public follow-up API, not terminal
 input or a patched core. Discovery alone starts no model turn and assigns no role.
 The receiver is independent of automatic MCP registration and the attention watcher.
 If using Pi resource filters, keep `extensions/heeler-messages.ts` enabled on workers.
