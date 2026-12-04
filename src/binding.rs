@@ -1,4 +1,6 @@
 //! A native stdio definition; client-specific envelopes belong to the harness.
+pub mod codex;
+
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::path::Path;

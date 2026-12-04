@@ -35,6 +35,11 @@ enum Command {
         #[arg(value_enum)]
         format: ExportFormat,
     },
+    /// Render a private staged client configuration; never modify its input.
+    Render {
+        #[command(subcommand)]
+        action: RenderCommand,
+    },
     /// Read durable attention as JSON; no model, pane or report-file access.
     Attention {
         #[arg(long, value_enum, default_value = "lead")]
@@ -48,6 +53,20 @@ enum Command {
     Receiver {
         #[command(subcommand)]
         action: ReceiverCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RenderCommand {
+    Codex {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        replace_command: Option<String>,
+        #[arg(long)]
+        keep_args: bool,
     },
 }
 
@@ -237,6 +256,28 @@ fn main() -> Result<()> {
                 .flush()
                 .context("could not flush exported instructions")?;
             Ok(())
+        }
+        Some(Command::Render {
+            action:
+                RenderCommand::Codex {
+                    input,
+                    output,
+                    replace_command,
+                    keep_args,
+                },
+        }) => {
+            let binding = McpBinding::new(
+                &std::env::current_exe()?,
+                &args.herdr_bin,
+                &state_directory(args.state_dir)?,
+            )?;
+            print_json(&heeler::binding::codex::render_file(
+                &input,
+                &output,
+                &binding,
+                replace_command.as_deref(),
+                keep_args,
+            )?)
         }
         Some(Command::Attention {
             audience,

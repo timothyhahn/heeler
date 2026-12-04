@@ -87,6 +87,7 @@ def run_checks(
         "delegation_smoke",
         "packaging_smoke",
         "binding_smoke",
+        "codex_render_smoke",
         "claude_setup_test",
         "handoff_smoke",
     ]:
