@@ -1,8 +1,9 @@
-# Shared harness integration contract — proposed
+# Shared harness integration contract
 
-Design for extending the current Pi integration to stock Codex and Claude Code.
-The new adapters have not shipped. The lead stays the user interface; choosing a
-harness must not mean choosing a different coordination workflow.
+The 0.4 baseline extends shared MCP/manual-role support to stock Codex and Claude
+Code. Native message/wake transports described below remain a separate design,
+not a claim that those stronger capabilities are implemented. The lead stays the
+user interface; choosing a harness must not mean a different coordination workflow.
 
 ## One control plane; thin native adapters
 
@@ -41,15 +42,16 @@ that owns the inspected thread. A UUID in a different store/server isn't enough.
 This is Codex adapter data, not a mandatory generic owner framework. Never delete
 writer locks, force resume, take over another runtime or silently select a server.
 
-## Same operations; small capability description
+## Same operations; future transport capabilities
 
 The lead keeps `agent_inspect`, `agent_prompt`, message get/list/cancel/reconcile,
 the handoff tools, and attention list/wait. Don't add parallel send tools named
 after each harness. Do not change assignment dispatch's prepared/submitted meaning
 merely because a new ordinary-message transport exists.
 
-Inspection should describe three independent capabilities, plus a short list of
-verified lifecycle boundaries:
+When adding the new transports, inspection should describe three independent
+capabilities, plus a short list of verified lifecycle boundaries. This is not yet
+a new baseline wire schema:
 
 | Field | Values/meaning |
 | --- | --- |
@@ -67,7 +69,7 @@ fallback. Never type into a busy terminal or bypass a known-but-unverified recei
 Attention remains the same durable inbox; push/wake is optional. Don't invent a
 self-context or receiver-control tool until a concrete verified caller path needs it.
 
-## Receipt semantics and liveness
+## Receipt semantics and future transport liveness
 
 Retain durable intent before effects, stable IDs, bounded FIFO, no automatic resend
 after ambiguity, cancellation only before delivery begins, and explicit reconciliation

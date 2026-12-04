@@ -27,6 +27,19 @@ Find the record with `plugin_id: heeler` in `herdr plugin list --json`. From its
 This checks the payload and static executable version, not a model or live pane.
 Herdr owns the native installation; workstream notes are separate.
 
+## Select the harness binding
+
+Keep the human's harness; do not install or switch to Pi for another client.
+All bindings use the same native MCP server and explicit manual lead role:
+
+- **Pi:** follow the Git-package installation below, preserving resource selections.
+- **Claude Code:** follow [the scoped baseline setup](integrations/claude/README.md).
+- **Codex:** follow [the scoped baseline setup](integrations/codex/README.md).
+
+Baseline support means MCP, manual skill, durable handoffs and pull attention.
+Treat optional busy-message delivery and wake-ups as separate capabilities, not
+features inferred from the harness name or successful file installation.
+
 ## Install the Pi binding
 
 Run `pi install git:github.com/timothyhahn/heeler@TAG`, substituting the same tag.

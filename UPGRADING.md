@@ -19,6 +19,26 @@ oldest first. This does not change which version you selected. Use that target's
 - Keep notes, queues, receipts, archives, backups and conversations. Verify installed
   versions and read-only discovery separately from live worker behavior.
 
+## 0.4.0 — Shared client baseline
+
+The shared baseline adds native
+MCP binding/bootstrap exports and scoped Claude Code/Codex setup without installing
+Pi, changing models/permissions, or claiming busy delivery and wake in those clients.
+Configuration and skill scopes are independent; review both. Existing custom
+bindings/resources remain protected, and replacements require explicit prior-state
+pins, private recovery material and fresh preflight. Do not remove resource packages
+or clear disabled/consent choices to upgrade. A native stdio-definition replacement
+is a separate, explicitly planned operation—not an automatic reinstall or rollback.
+
+The Pi default-session bootstrap fix requires updated native **and** Pi resources.
+It resolves the native marked default and still checks the conversation, rather
+than guessing a name. Existing explicit session choices are preserved.
+
+Notes remain v3 and the Pi mailbox remains v1 in this baseline; no message-history
+migration or deletion is required. Installation/exports, client configuration and
+live activation are separate checks. Claude's stdin configuration CLI requires a
+normal outside-session setup context; do not clear its host guard to force apply.
+
 ## 0.3.0 — Ordinary messages to busy Pi workers
 
 **Bootstrap caveat:** the 0.3.0 Pi receiver requires `HERDR_SESSION` in its launch

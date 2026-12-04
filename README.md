@@ -11,7 +11,8 @@ visit and talk to them directly.
 
 ## Install
 
-Give your Pi agent this repository's URL and ask it to install Heeler.
+Give your coding agent this repository's URL and ask it to install Heeler for
+its harness.
 [INSTALL.md](INSTALL.md) contains the instructions for the installing agent.
 Already installed? Read [UPGRADING.md](UPGRADING.md) before updating.
 
@@ -19,9 +20,14 @@ Prebuilt releases cover Linux and macOS 13+ on x86-64 and ARM64.
 
 ## Use
 
-In Pi, select `/skill:heeler-lead` in the conversation you want to use as the lead.
-Other harnesses can use the bundled [lead instructions](roles/lead/AGENTS.md).
-The lead uses Heeler's MCP tools; herdr continues to own the sessions and layout.
+Select the lead explicitly in the intended conversation: `/skill:heeler-lead` in
+Pi, `/heeler-lead` in Claude Code, or `$heeler-lead` in Codex. All use the same
+canonical [lead instructions](roles/lead/AGENTS.md) and Heeler MCP tools; herdr
+continues to own the sessions and layout.
+
+The shared baseline is MCP, manual role selection, durable handoffs and pull
+attention. Pi's optional SDK companion adds wake-ups and busy-worker queuing;
+other harnesses must not claim those capabilities without a verified adapter.
 
 ## Development
 

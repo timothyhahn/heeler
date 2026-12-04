@@ -88,11 +88,13 @@ def run_checks(
         "packaging_smoke",
         "binding_smoke",
         "codex_render_smoke",
+        "codex_binding_smoke",
+        "codex_setup_test",
         "claude_setup_test",
         "handoff_smoke",
     ]:
         command = [sys.executable, "-B", str(SOURCE / f"tests/{name}.py")]
-        if name not in ("installer_test", "claude_setup_test"):
+        if name not in ("installer_test", "claude_setup_test", "codex_setup_test"):
             command.append(str(binary))
         subprocess.run(
             command,
