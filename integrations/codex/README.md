@@ -45,8 +45,10 @@ renderer owns valid inline/dotted/table syntax and preserves comments, unrelated
 servers, unknown options, custom environment and disabled state. Absent entries
 can be added to occupied unrelated config. Renderer refusal/unavailability blocks
 the selected scope without guessing another scope or using an upsert fallback.
-This wiring is currently validated with a contract fake; the parent's renderer
-binary and its parser tests must be supplied before claiming native validation.
+The preserving parser is covered by native unit/CLI tests, and the helper was
+paired with the actual exporter/renderer under Python 3.9 in isolated state.
+Contract fakes cover failure/race cases; none of these checks proves live client
+activation.
 
 Any occupied-file change requires an explicit MCP scope, reviewed fingerprint and
 `--backup-dir` pointing to a private directory owned by the installing user (or a
@@ -69,7 +71,9 @@ The fingerprint and full-state recheck are a non-atomic preflight, **not CAS** o
 multi-file transaction. Before occupied replacement, setup retains exclusive
 0600 recovery **bytes**, syncs them and their directory, then rechecks the full
 original identity/content/parents. A private candidate is atomically replaced and
-read back, preserving mode/owner/group. There is still a check-to-rename race;
+read back, preserving mode/owner/group. Extended ACL/xattr preservation is not
+implemented or established; do not assume it for specialized configurations.
+There is still a check-to-rename race;
 replacement is not CAS. Exclusive new-file creates do not overwrite concurrent
 creators. Failures can leave backups, private candidates, partial new files or an
 already replaced config whose directory sync failed. Inspect `effects` and current
