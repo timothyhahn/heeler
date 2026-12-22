@@ -19,11 +19,11 @@ oldest first. This does not change which version you selected. Use that target's
 - Keep notes, queues, receipts, archives, backups and conversations. Verify installed
   versions and read-only discovery separately from live worker behavior.
 
-## Unreleased — Explicit Pi attention subscriptions
+## 0.5.0 — Explicit Pi attention subscriptions
 
 On 0.4.0, use a singular `workstream_id` in each project lead as a temporary
 workaround; otherwise an unscoped Pi watch receives attention from the whole
-shared store. In the next release, update the Pi package and the native Heeler
+shared store. When upgrading to 0.5.0, update the Pi package and the native Heeler
 binary it uses together. Multi-workstream scopes require a binary that accepts
 repeated `heeler attention --workstream-id` flags; there is no global fallback.
 
