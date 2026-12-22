@@ -48,27 +48,50 @@ polling recovery; there is no extra server, scheduler or automatic native retry.
 
 ## Attention in the selected conversation
 
-The package also exposes `heeler_attention_watch`. The selected lead can enable
-it using the actual store directory returned by Heeler's `attention_list` tool.
-It observes durable coordination changes and queues a normal Pi follow-up with
-handoff IDs—not raw report text or a manufactured user message. Delivery waits
-for Pi's public idle state, including compaction and tree navigation. The agent reads
-the handoff before acting. No watcher or model turn starts on installation.
+Use `heeler_attention_watch` with the actual `store_dir` from Heeler's
+`attention_list`. A project lead explicitly lists its workstreams; a lead
+responsible for the entire store can explicitly opt into `global: true`.
+For example, these are separate `start` calls in separate Pi conversations:
+
+```json
+{"action":"start","state_dir":"/path/to/store","workstream_ids":["project-build","project-release"]}
+{"action":"start","state_dir":"/path/to/store","workstream_ids":["other-project"]}
+{"action":"start","state_dir":"/path/to/store","global":true}
+```
+
+`workstream_id` still works for a single workstream. `status` shows the effective
+scope and whether a delivery is pending. The scope is a notification filter,
+not access control or a claim of ownership. Workspace location is not used:
+workstreams can move or span workspaces. Subscriptions may overlap deliberately.
+
+The watcher queues an ordinary follow-up with handoff IDs, not raw report text
+or a manufactured user message. Delivery waits for Pi idle, including compaction
+and tree navigation. No watcher or model turn starts on installation.
 
 A worker waiting for clarification can watch its own assignment and exact
 question ID. An answer already present is returned immediately; a later answer
 wakes that conversation and stops its one-question watch. Lead watches remain
 active until stopped. File notifications are backed by a five-second read so a
-missed filesystem event does not lose a durable question or result.
+missed filesystem event does not lose a durable question or result. Unrelated
+store revisions do not trigger follow-ups.
+
+A successful `start` replaces the whole subscription. Read its returned snapshot:
+existing items in newly added scope are shown there, not sent as follow-ups.
+Still-current unread changes in retained scope stay pending; removed scope is
+not delivered. Lead notices are rechecked against the store before sending. A
+notice already submitted to Pi cannot be recalled.
 
 Selection is stored in the conversation's tool result. Reload/resume of the same
-session restores it; a fork/new conversation does not inherit ownership. Shutdown
-closes timers and pending readers. A terminal marker paired with its matching
+session restores it and reconciles against the starting snapshot and notices
+persisted on that branch. A fork/new conversation does not inherit ownership.
+Shutdown closes timers and pending readers. A terminal marker paired with its matching
 persisted conversation notice keeps a delivered worker answer or failed watch
 stopped across reload. Fire-and-forget submission alone does not close recovery;
-an undelivered notice remains recoverable from the durable inbox. Observation errors stop the
-watch and are reported; they do not create a replacement channel or retry native
-actions. Explicitly start a new watch to rearm after completion or failure.
+an undelivered notice remains recoverable from the durable inbox. Observation
+errors stop the watch and are reported; they do not create a replacement channel
+or retry native actions. If the store revision regresses below the watch's saved
+starting point or a delivered notice, reconcile the store before starting a new
+watch. Explicitly start a new watch to rearm after completion or failure.
 
 This extension is separate from `extensions/heeler.ts`, so an existing MCP
 adapter can keep it while disabling unused automatic MCP registration. Harnesses

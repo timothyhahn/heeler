@@ -405,20 +405,81 @@ fn attention_cursors_ignore_bookkeeping_but_advance_for_interactions() {
 }
 
 #[test]
+fn multi_workstream_attention_filters_concurrent_publications_from_one_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::new(directory.path().to_owned());
+    let fixtures = [("a1", "w1:p1"), ("a2", "w1:p2"), ("b1", "w2:p1")];
+    for (id, pane) in fixtures {
+        let mut work = work();
+        work.id = id.into();
+        work.assignments[0].target.pane_id = pane.into();
+        let record = store.save_external(work, 0).unwrap();
+        let mut work = record.workstream;
+        work.assignments[0].delivery = Delivery::Submitted;
+        store.save(work, record.revision).unwrap();
+    }
+    let ids = |filter: &[&str]| {
+        let mut items: Vec<_> = store
+            .attention_existing(Audience::Lead, filter, None)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|item| (item.workstream_id, item.kind))
+            .collect();
+        items.sort();
+        items
+    };
+    assert!(ids(&["a1", "a2"]).is_empty());
+    std::thread::scope(|threads| {
+        for (id, _) in fixtures {
+            let store = &store;
+            threads.spawn(move || {
+                let view = store.assignment(id, "task").unwrap();
+                let change = if id == "a2" {
+                    AssignmentChange::Report { report: report() }
+                } else {
+                    AssignmentChange::Question {
+                        id: "scope".into(),
+                        text: "Does the fixture need another check?".into(),
+                    }
+                };
+                store
+                    .update_assignment(
+                        id,
+                        "task",
+                        view.record_revision,
+                        view.assignment.binding.as_deref(),
+                        change,
+                    )
+                    .unwrap();
+            });
+        }
+    });
+    let a = vec![("a1".into(), "question"), ("a2".into(), "report")];
+    let b = vec![("b1".into(), "question")];
+    assert_eq!(ids(&["a2", "a1", "a1"]), a);
+    assert_eq!(ids(&["b1"]), b);
+    assert_eq!(ids(&[]), [a, b].concat());
+    for audience in [Audience::Lead, Audience::Worker] {
+        assert!(
+            store
+                .attention_existing(audience, &["a1", "b1"], Some("task"))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn notification_reads_do_not_initialize_a_mistyped_profile() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("not-a-profile");
     let store = Store::new(path.clone());
-    assert!(
-        store
-            .attention_existing(Audience::Lead, None, None)
-            .is_err()
-    );
+    assert!(store.attention_existing(Audience::Lead, &[], None).is_err());
     assert!(!path.exists());
     store.list().unwrap();
     assert!(
         store
-            .attention_existing(Audience::Lead, None, None)
+            .attention_existing(Audience::Lead, &[], None)
             .unwrap()
             .items
             .is_empty()

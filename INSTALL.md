@@ -89,8 +89,9 @@ Invoking Pi reload from Heeler is outside v1.
 The human selects `/skill:heeler-lead` in the conversation they want as Lead.
 The skill reads `heeler://lead` through the working MCP connection, using that
 server's canonical instructions without reconstructing child-process settings.
-Installation does not assign that role to workers. The selected lead can enable
-`heeler_attention_watch` using the actual `store_dir` returned by `attention_list`.
+Installation does not assign that role to workers. Each selected lead can enable
+`heeler_attention_watch` with the actual `store_dir` from `attention_list` and its
+own `workstream_ids`. Reserve `global: true` for a deliberately store-wide lead.
 No watcher starts merely because the package is installed. Waiting workers can
 subscribe to their own handoff/question; forks do not inherit a subscription.
 Other harnesses retain the durable inbox and bounded `attention_wait`, without

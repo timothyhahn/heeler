@@ -11,6 +11,7 @@ interface DeliveryOptions {
 	isCurrent(): boolean;
 	isIdle(): boolean;
 	latest(): readonly AttentionItem[];
+	reconcile?(): Promise<void>;
 	send(notice: AttentionNotice): void;
 	terminal(reason: "completed" | "failed", deliveryId: string): void;
 	failed(error: unknown): void;
@@ -32,6 +33,7 @@ export class AttentionDelivery {
 	private error?: string;
 	private terminal = false;
 	private stopped = false;
+	private flushing = false;
 	private timer?: ReturnType<typeof setTimeout>;
 
 	constructor(options: DeliveryOptions) { this.options = options; }
@@ -54,19 +56,23 @@ export class AttentionDelivery {
 	}
 
 	private schedule(): void {
-		if (this.timer || this.stopped) return;
-		this.timer = setTimeout(() => { this.timer = undefined; this.flush(); }, 100);
+		if (this.timer || this.stopped || this.flushing || !this.hasPending) return;
+		this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, 100);
 		this.timer.unref();
 	}
 
-	flush(): void {
+	async flush(): Promise<void> {
 		if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
-		if (this.stopped) return;
+		if (this.stopped || this.flushing || !this.hasPending) return;
+		this.flushing = true;
 		try {
 			if (!this.options.isCurrent()) { this.close(); return; }
 			// Stock Pi can be non-streaming while compacting or summarizing a tree
 			// branch. isIdle(), unlike sendMessage(), covers those operations.
-			if (!this.options.isIdle()) { this.schedule(); return; }
+			if (!this.options.isIdle()) return;
+			if (this.error === undefined && this.options.reconcile) await this.options.reconcile();
+			if (this.stopped || !this.options.isCurrent()) { this.close(); return; }
+			if (!this.options.isIdle()) return;
 			const latest = new Map(this.options.latest().map((item) => [noticeKey(item), noticeVersion(item)]));
 			const items = [...this.pending.values()].filter((item) => latest.get(noticeKey(item)) === noticeVersion(item));
 			if (!items.length && this.error === undefined) {
@@ -84,6 +90,9 @@ export class AttentionDelivery {
 		} catch (error) {
 			this.close();
 			this.options.failed(error);
+		} finally {
+			this.flushing = false;
+			this.schedule();
 		}
 	}
 

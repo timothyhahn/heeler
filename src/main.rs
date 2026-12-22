@@ -44,8 +44,9 @@ enum Command {
     Attention {
         #[arg(long, value_enum, default_value = "lead")]
         audience: AttentionAudience,
+        /// Repeat for a union of workstreams; omit for a one-shot global lead read.
         #[arg(long)]
-        workstream_id: Option<String>,
+        workstream_id: Vec<String>,
         #[arg(long)]
         assignment_id: Option<String>,
     },
@@ -290,7 +291,7 @@ fn main() -> Result<()> {
             };
             print_json(&state_store(args.state_dir)?.attention_existing(
                 audience,
-                workstream_id.as_deref(),
+                &workstream_id.iter().map(String::as_str).collect::<Vec<_>>(),
                 assignment_id.as_deref(),
             )?)
         }

@@ -31,6 +31,8 @@ class AttentionDriver:
         ]
         if audience == "worker":
             args.extend(["journey", "implementation", question_id])
+        else:
+            args.append("journey")
         self.errors = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors
@@ -183,6 +185,20 @@ def main():
             inbox = structured(client.tool("attention_list", {}))
             assert [item["kind"] for item in inbox["items"]] == ["question"]
             assert Path(inbox["store_dir"]) == root / "state"
+            # The CLI protocol accepts a repeated filter, not a global read
+            # followed by three independent (and potentially torn) reads.
+            for filters, expected in [
+                (["other", "journey"], inbox["items"]),
+                (["other"], []),
+            ]:
+                selected = json.loads(
+                    subprocess.check_output(
+                        [binary, "--state-dir", inbox["store_dir"], "attention"]
+                        + [f"--workstream-id={workstream}" for workstream in filters],
+                        text=True,
+                    )
+                )
+                assert selected["items"] == expected
             before = (root / "state/workstreams.json").read_bytes()
             stale = structured(
                 client.tool("workstream_get", {"workstream_id": "journey"})

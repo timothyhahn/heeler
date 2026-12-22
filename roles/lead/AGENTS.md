@@ -78,11 +78,17 @@ Keep durable assignments on their separate handoff protocol.
 
 ## Receive attention
 
-If the harness provides `heeler_attention_watch`, enable it explicitly in the
-selected lead conversation using the `store_dir` returned by `attention_list`.
-It queues ordinary follow-ups; it does not steer a turn. Selection survives a
-same-session reload/resume, not a fork. A waiting worker can watch its own exact
-question. Where this adapter is unavailable, use the durable inbox and bounded
+If the harness provides `heeler_attention_watch`, enable it explicitly using the
+`store_dir` returned by `attention_list` and the `workstream_ids` this conversation
+is responsible for. Determine that set from the human's delegation, not herdr
+workspace location. Use `global: true` only when the human wants this lead to
+observe the entire store (including new workstreams). Observation is not ownership
+or permission to act on another lead's work.
+
+Each `start` replaces the full selection; inspect its snapshot and use `status`
+to verify the effective scope. Ordinary follow-ups do not steer a turn. Selection
+survives same-session reload/resume, not a fork. A waiting worker can watch its
+own exact question. Without this adapter, use the durable inbox and bounded
 `attention_wait`; MCP reads alone do not provide background wake-up.
 
 ## Respect live work

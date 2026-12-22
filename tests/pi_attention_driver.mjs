@@ -10,9 +10,12 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
 } });
 const { AttentionWatch } = await import("../integrations/pi/attention.ts");
 hooks.deregister();
-const [binary, state_dir, audience = "lead", workstream_id, assignment_id, question_id] = process.argv.slice(2);
+const [binary, state_dir, audience, ...ids] = process.argv.slice(2);
+const scope = audience === "worker"
+	? { state_dir, audience, workstream_id: ids[0], assignment_id: ids[1], question_id: ids[2] }
+	: { state_dir, audience: "lead", ...(audience === "global" ? { global: true } : { workstream_ids: ids }) };
 const input = createInterface({ input: process.stdin });
-const observer = new AttentionWatch(binary, { state_dir, audience, workstream_id, assignment_id, question_id },
+const observer = new AttentionWatch(binary, scope,
 	(items) => process.stdout.write(JSON.stringify({ items }) + "\n"),
 	(error) => {
 		process.stderr.write(String(error) + "\n");

@@ -19,6 +19,26 @@ oldest first. This does not change which version you selected. Use that target's
 - Keep notes, queues, receipts, archives, backups and conversations. Verify installed
   versions and read-only discovery separately from live worker behavior.
 
+## Unreleased — Explicit Pi attention subscriptions
+
+On 0.4.0, use a singular `workstream_id` in each project lead as a temporary
+workaround; otherwise an unscoped Pi watch receives attention from the whole
+shared store. In the next release, update the Pi package and the native Heeler
+binary it uses together. Multi-workstream scopes require a binary that accepts
+repeated `heeler attention --workstream-id` flags; there is no global fallback.
+
+After updating, activate the new Pi resources in each lead when idle and check
+`heeler_attention_watch` with `action: "status"`. Existing exact lead and worker
+subscriptions restore. Legacy implicit-global subscriptions stay inactive: start
+with the intended `workstream_ids`, or explicitly choose `global: true` for a
+store-wide lead. Read the start snapshot to reconcile already outstanding work.
+Check status in each conversation, not from another lead's pane. No store or
+mailbox format change and no history deletion are needed.
+
+If rolling back, stop the updated watches before activating the older package.
+The old adapter cannot restore the new checkpoints; re-enable only intended
+singular scopes on 0.4.0 and never omit the scope for a project lead.
+
 ## 0.4.0 — Shared client baseline
 
 The shared baseline adds native

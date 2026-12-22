@@ -376,35 +376,37 @@ impl Store {
         workstream_id: Option<&str>,
         assignment_id: Option<&str>,
     ) -> Result<Attention> {
-        self.read_attention(audience, workstream_id, assignment_id, false)
+        let workstream_ids: Vec<_> = workstream_id.into_iter().collect();
+        self.read_attention(audience, &workstream_ids, assignment_id, false)
     }
 
     /// Harness notification readers must not initialize a mistyped profile path.
     pub fn attention_existing(
         &self,
         audience: Audience,
-        workstream_id: Option<&str>,
+        workstream_ids: &[&str],
         assignment_id: Option<&str>,
     ) -> Result<Attention> {
-        self.read_attention(audience, workstream_id, assignment_id, true)
+        self.read_attention(audience, workstream_ids, assignment_id, true)
     }
 
     fn read_attention(
         &self,
         audience: Audience,
-        workstream_id: Option<&str>,
+        workstream_ids: &[&str],
         assignment_id: Option<&str>,
         existing_only: bool,
     ) -> Result<Attention> {
-        if let Some(id) = workstream_id {
+        for id in workstream_ids {
             validate_id(id)?;
         }
+        let selected: HashSet<_> = workstream_ids.iter().copied().collect();
         if let Some(id) = assignment_id {
             validate_id(id)?;
         }
         ensure!(
-            assignment_id.is_none() || workstream_id.is_some(),
-            "an assignment filter requires its workstream"
+            assignment_id.is_none() || selected.len() == 1,
+            "an assignment filter requires exactly one workstream"
         );
         ensure!(
             !matches!(audience, Audience::Worker) || assignment_id.is_some(),
@@ -419,7 +421,7 @@ impl Store {
         let mut revision = document.revision;
         let mut items = Vec::new();
         if matches!(audience, Audience::Worker) {
-            let workstream_id = workstream_id.context("worker attention requires a workstream")?;
+            let workstream_id = workstream_ids[0];
             let assignment_id = assignment_id.context("worker attention requires an assignment")?;
             let view = self.assignment_in(&document, workstream_id, assignment_id)?;
             revision = view.assignment.interaction.revision;
@@ -430,7 +432,7 @@ impl Store {
             ));
         } else {
             for record in &document.records {
-                if workstream_id.is_some_and(|id| id != record.workstream.id) {
+                if !selected.is_empty() && !selected.contains(record.workstream.id.as_str()) {
                     continue;
                 }
                 for assignment in &record.workstream.assignments {

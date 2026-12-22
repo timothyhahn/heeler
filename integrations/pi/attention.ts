@@ -14,11 +14,14 @@ const run = promisify(execFile);
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const identifier = /^[a-z0-9-]{1,64}$/;
 const toolName = "heeler_attention_watch";
+const maxWorkstreams = 512;
 
 export interface WatchScope {
 	state_dir: string;
 	audience: "lead" | "worker";
 	workstream_id?: string;
+	workstream_ids?: string[];
+	global?: true;
 	assignment_id?: string;
 	question_id?: string;
 }
@@ -39,17 +42,38 @@ export interface AttentionSnapshot {
 	untrusted: true;
 }
 
-function validateScope(scope: WatchScope): void {
-	if (scope.audience !== "lead" && scope.audience !== "worker") throw new Error("Invalid attention audience");
-	if (!isAbsolute(scope.state_dir)) throw new Error("Use the absolute store_dir returned by attention_list");
-	for (const id of [scope.workstream_id, scope.assignment_id, scope.question_id]) {
-		if (id !== undefined && !identifier.test(id)) throw new Error("Invalid coordination ID");
+function normalizeScope(scope: WatchScope): WatchScope {
+	const { state_dir, audience, workstream_id, workstream_ids, global, assignment_id, question_id } = scope;
+	if (audience !== "lead" && audience !== "worker") throw new Error("Invalid attention audience");
+	if (!isAbsolute(state_dir)) throw new Error("Use the absolute store_dir returned by attention_list");
+	if (workstream_ids !== undefined && (!Array.isArray(workstream_ids)
+		|| workstream_ids.length < 1 || workstream_ids.length > maxWorkstreams)) {
+		throw new Error(`Supply 1–${maxWorkstreams} workstream IDs`);
 	}
-	if (scope.assignment_id && !scope.workstream_id) throw new Error("An assignment requires its workstream");
-	if (scope.audience === "worker" && (!scope.workstream_id || !scope.assignment_id)) {
-		throw new Error("Worker attention requires one explicit assignment");
+	for (const id of [workstream_id, assignment_id, question_id, ...(workstream_ids ?? [])]) {
+		if (id !== undefined && (typeof id !== "string" || !identifier.test(id))) throw new Error("Invalid coordination ID");
 	}
-	if (scope.question_id && scope.audience !== "worker") throw new Error("Only a waiting worker selects a question");
+	if (audience === "worker") {
+		if (!workstream_id || !assignment_id || workstream_ids !== undefined || global !== undefined) {
+			throw new Error("Worker attention requires one explicit workstream_id and assignment_id");
+		}
+		return { state_dir, audience, workstream_id, assignment_id, ...(question_id ? { question_id } : {}) };
+	}
+	if (question_id !== undefined) throw new Error("Only a waiting worker selects a question");
+	if (Number(workstream_id !== undefined) + Number(workstream_ids !== undefined) + Number(global === true) !== 1) {
+		throw new Error("Lead attention requires workstream_ids, one workstream_id, or explicit global: true (choose one)");
+	}
+	if (assignment_id && !workstream_id) throw new Error("An assignment requires a singular workstream_id");
+	if (global === true) return { state_dir, audience, global };
+	if (assignment_id) return { state_dir, audience, workstream_id, assignment_id };
+	return { state_dir, audience, workstream_ids: [...new Set(workstream_ids ?? [workstream_id!])].sort() };
+}
+
+function inScope(scope: WatchScope, item: AttentionItem): boolean {
+	return (scope.global === true || (scope.workstream_ids?.includes(item.workstream_id)
+		?? scope.workstream_id === item.workstream_id))
+		&& (!scope.assignment_id || scope.assignment_id === item.assignment_id)
+		&& (!scope.question_id || item.kind === "cancelled" || item.kind === "finished" || item.question_id === scope.question_id);
 }
 
 function decodeSnapshot(text: string, stateDir: string): AttentionSnapshot {
@@ -78,7 +102,7 @@ export class AttentionWatch {
 	private readonly abort = new AbortController();
 	private readonly seen = new Map<string, number>();
 	private running = false;
-	private checking = false;
+	private checking?: Promise<void>;
 	private lastRevision?: number;
 	private observed: AttentionItem[] = [];
 
@@ -94,23 +118,20 @@ export class AttentionWatch {
 		failed: (error: unknown) => void,
 	) {
 		this.binary = binary;
-		this.scope = scope;
+		this.scope = normalizeScope(scope);
 		this.notify = notify;
 		this.failed = failed;
 	}
 
 	get active(): boolean { return this.running; }
 	get latest(): readonly AttentionItem[] { return this.observed; }
-
-	private selected(snapshot: AttentionSnapshot): AttentionItem[] {
-		return snapshot.items.filter((item) => !this.scope.question_id
-			|| item.kind === "cancelled" || item.kind === "finished"
-			|| item.question_id === this.scope.question_id);
-	}
+	get revision(): number | undefined { return this.lastRevision; }
 
 	private async read(): Promise<AttentionSnapshot> {
 		const args = ["--state-dir", this.scope.state_dir, "attention", "--audience", this.scope.audience];
-		if (this.scope.workstream_id) args.push(`--workstream-id=${this.scope.workstream_id}`);
+		for (const id of this.scope.workstream_ids ?? (this.scope.workstream_id ? [this.scope.workstream_id] : [])) {
+			args.push(`--workstream-id=${id}`);
+		}
 		if (this.scope.assignment_id) args.push(`--assignment-id=${this.scope.assignment_id}`);
 		const { stdout } = await run(this.binary, args, {
 			timeout: 5000, maxBuffer: 4 * 1024 * 1024, signal: this.abort.signal,
@@ -120,16 +141,16 @@ export class AttentionWatch {
 
 	async start(): Promise<AttentionSnapshot> {
 		if (this.running || this.abort.signal.aborted) throw new Error("Create a fresh attention watch after stopping");
-		validateScope(this.scope);
 		this.scope.state_dir = await realpath(this.scope.state_dir);
+		this.abort.signal.throwIfAborted();
 		this.running = true;
 		try {
 			const snapshot = await this.read();
 			this.lastRevision = snapshot.revision;
-			snapshot.items = this.selected(snapshot);
+			snapshot.items = snapshot.items.filter((item) => inScope(this.scope, item));
 			this.observed = snapshot.items;
 			for (const item of snapshot.items) this.seen.set(noticeKey(item), noticeVersion(item));
-			if (this.scope.audience === "worker" && this.selected(snapshot).some((item) =>
+			if (this.scope.audience === "worker" && snapshot.items.some((item) =>
 				item.kind === "cancelled" || item.kind === "finished" || (this.scope.question_id && item.kind === "answer"))) {
 				this.close();
 				return snapshot;
@@ -154,8 +175,17 @@ export class AttentionWatch {
 	}
 
 	async refresh(): Promise<void> {
-		if (!this.running || this.checking) return;
-		this.checking = true;
+		if (!this.running) return;
+		await (this.checking ??= this.check().finally(() => { this.checking = undefined; }));
+	}
+
+	async refreshForDelivery(): Promise<void> {
+		// An in-flight read may have captured the inbox before Pi became idle.
+		if (this.checking) await this.checking;
+		await this.refresh();
+	}
+
+	private async check(): Promise<void> {
 		try {
 			const snapshot = await this.read();
 			if (!this.running) return;
@@ -163,7 +193,7 @@ export class AttentionWatch {
 				throw new Error("Attention history regressed; reconcile the selected profile before restarting");
 			}
 			this.lastRevision = snapshot.revision;
-			const items = this.selected(snapshot);
+			const items = snapshot.items.filter((item) => inScope(this.scope, item));
 			this.observed = items;
 			const changed = items.filter((item) => this.seen.get(noticeKey(item)) !== noticeVersion(item));
 			this.seen.clear();
@@ -174,8 +204,6 @@ export class AttentionWatch {
 			}
 		} catch (error) {
 			if (this.running) this.fail(error);
-		} finally {
-			this.checking = false;
 		}
 	}
 
@@ -194,8 +222,11 @@ export class AttentionWatch {
 	}
 }
 
+type Baseline = [key: string, version: number][];
+
 interface WatchDetails {
 	session_id: string;
+	inactive_reason?: string;
 	watch_id?: string;
 	active: boolean;
 	pending_delivery?: boolean;
@@ -206,6 +237,35 @@ interface WatchSelection {
 	session_id: string;
 	watch_id: string;
 	scope: WatchScope;
+	baseline?: Baseline;
+	store_revision?: number;
+}
+
+// Keep new checkpoints separate from the old tool result layout. A downgraded
+// adapter must not mistake a saved multi-workstream watch for an implicit global.
+interface WatchCheckpoint {
+	action: "start" | "stop" | "status";
+	subscription?: WatchSelection;
+}
+
+function leadReceipts(ctx: ExtensionContext, selected: WatchSelection) {
+	const versions = new Map(selected.baseline);
+	let revision = selected.store_revision ?? 0;
+	for (const entry of ctx.sessionManager.getBranch()) {
+		if (entry.type !== "custom_message" || entry.customType !== "heeler-attention") continue;
+		const receipt = entry.details as (Partial<WatchSelection> & { items?: AttentionItem[] }) | undefined;
+		if (receipt?.session_id !== selected.session_id || receipt.watch_id !== selected.watch_id) continue;
+		revision = Math.max(revision, receipt.store_revision ?? 0);
+		for (const item of receipt.items ?? []) {
+			const key = noticeKey(item);
+			versions.set(key, Math.max(versions.get(key) ?? -1, noticeVersion(item)));
+		}
+	}
+	return { versions, revision };
+}
+
+function acknowledged(item: AttentionItem, receipts: Map<string, number>): boolean {
+	return (receipts.get(noticeKey(item)) ?? -1) >= noticeVersion(item);
 }
 
 function notification(items: AttentionItem[]): string {
@@ -221,6 +281,8 @@ export default function attention(pi: ExtensionAPI) {
 	let selection: WatchSelection | undefined;
 	let pendingStart: AbortController | undefined;
 	let sessionEpoch = 0;
+	let configuration = 0;
+	let inactiveReason: string | undefined;
 	const markerType = "heeler-attention-terminal";
 
 	function diagnostic(error: unknown): string {
@@ -252,17 +314,20 @@ export default function attention(pi: ExtensionAPI) {
 	}
 
 	function mailbox(selected: WatchSelection, ctx: ExtensionContext, epoch: number,
-		latest: () => readonly AttentionItem[], owns: () => boolean): AttentionDelivery {
+		latest: () => readonly AttentionItem[], owns: () => boolean, observer?: AttentionWatch): AttentionDelivery {
+		const leadObserver = selected.scope.audience === "lead" ? observer : undefined;
 		return new AttentionDelivery({
 			isCurrent: () => epoch === sessionEpoch && owns(),
-			isIdle: () => ctx.isIdle(),
+			isIdle: () => !pendingStart && ctx.isIdle(),
 			latest,
+			reconcile: leadObserver && (() => leadObserver.refreshForDelivery()),
 			send: (notice: AttentionNotice) => pi.sendMessage({
 				customType: notice.error === undefined ? "heeler-attention" : "heeler-attention-error",
 				content: notice.error === undefined ? notification(notice.items)
 					: `Heeler attention stopped: ${notice.error}. Read attention_list before deliberately restarting. No worker was interrupted or retried.`,
 				display: true,
-				details: { items: notice.items, watch_id: selected.watch_id, session_id: selected.session_id, delivery_id: notice.delivery_id },
+				details: { items: notice.items, watch_id: selected.watch_id, session_id: selected.session_id,
+					delivery_id: notice.delivery_id, store_revision: leadObserver?.revision },
 			}, { triggerTurn: true, deliverAs: "followUp" }),
 			terminal: (reason, deliveryId) => terminal(selected, reason, deliveryId),
 			failed: (error) => {
@@ -282,10 +347,11 @@ export default function attention(pi: ExtensionAPI) {
 		delivery?.close();
 		delivery = undefined;
 		selection = undefined;
+		inactiveReason = undefined;
 	}
 
-	async function start(selected: WatchSelection, ctx: ExtensionContext, signal?: AbortSignal): Promise<AttentionSnapshot> {
-		validateScope(selected.scope);
+	async function start(selected: WatchSelection, ctx: ExtensionContext, restoring: boolean, signal?: AbortSignal): Promise<AttentionSnapshot> {
+		selected.scope = normalizeScope(selected.scope);
 		const epoch = sessionEpoch;
 		pendingStart?.abort();
 		const controller = new AbortController();
@@ -306,18 +372,40 @@ export default function attention(pi: ExtensionAPI) {
 				if (current === next && epoch === sessionEpoch) delivery?.enqueueError(diagnostic(error));
 			});
 			const nextDelivery = mailbox(selected, ctx, epoch, () => next.latest,
-				() => current === next && delivery === nextDelivery);
+				() => current === next && delivery === nextDelivery, next);
 			candidate = next;
 			candidateDelivery = nextDelivery;
 			const snapshot = await next.start();
 			if (controller.signal.aborted || signal?.aborted || epoch !== sessionEpoch) {
 				throw new Error("Attention start cancelled or superseded");
 			}
+			selected.scope = next.scope;
+			let pending: AttentionItem[] = [];
+			if (selected.scope.audience === "lead") {
+				const prior = restoring ? selected : (current?.active || delivery?.hasPending)
+					&& selection?.scope.audience === "lead" && selection.scope.state_dir === next.scope.state_dir
+					? selection : undefined;
+				const receipts = prior && leadReceipts(ctx, prior);
+				if (receipts && snapshot.revision < receipts.revision) {
+					throw new Error("Attention history regressed; reconcile the selected profile before restarting");
+				}
+				const baseline: Baseline = [];
+				for (const item of snapshot.items) {
+					if (prior && receipts && inScope(prior.scope, item) && !acknowledged(item, receipts.versions)) pending.push(item);
+					else baseline.push([noticeKey(item), noticeVersion(item)]);
+				}
+				if (!restoring) {
+					selected.baseline = baseline;
+					selected.store_revision = snapshot.revision;
+				}
+			} else if (restoring) pending = snapshot.items;
 			current?.close();
 			delivery?.close();
 			current = next;
 			delivery = nextDelivery;
-			selection = { ...selected, scope: next.scope };
+			selection = selected;
+			inactiveReason = undefined;
+			if (pending.length) nextDelivery.enqueue(pending, selected.scope.audience === "worker");
 			return snapshot;
 		} catch (error) {
 			closeCandidate();
@@ -331,25 +419,31 @@ export default function attention(pi: ExtensionAPI) {
 
 	async function restore(ctx: ExtensionContext): Promise<void> {
 		const epoch = ++sessionEpoch;
+		const restoringConfiguration = configuration;
 		stopObservation();
-		let saved: WatchDetails | undefined;
+		let selected: WatchSelection | undefined;
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type === "message" && entry.message.role === "toolResult"
 				&& entry.message.toolName === toolName && !entry.message.isError) {
-				saved = entry.message.details as WatchDetails | undefined;
+				const details = entry.message.details as (WatchCheckpoint | WatchDetails) | undefined;
+				if (details && "action" in details) {
+					if (details.action !== "status") selected = details.subscription && { ...details.subscription };
+				} else {
+					selected = details?.active && details.scope && details.watch_id
+						? { session_id: details.session_id, watch_id: details.watch_id, scope: details.scope } : undefined;
+				}
 			}
 		}
 		// A fork inherits messages, not ownership of the original lead's subscription.
-		if (!saved?.active || !saved.scope || !saved.watch_id || saved.session_id !== ctx.sessionManager.getSessionId()) return;
-		const selected = { session_id: saved.session_id, watch_id: saved.watch_id, scope: saved.scope };
+		if (!selected || selected.session_id !== ctx.sessionManager.getSessionId()) return;
 		if (terminalState(ctx, selected).completed) return;
+		// Old implicit globals must never silently regain their store-wide wake permission.
+		try { selected.scope = normalizeScope(selected.scope); }
+		catch (error) { inactiveReason = diagnostic(error); return; }
 		try {
-			const snapshot = await start(selected, ctx);
-			if (epoch === sessionEpoch && snapshot.items.length) {
-				delivery?.enqueue(snapshot.items, selected.scope.audience === "worker");
-			}
+			await start(selected, ctx, true);
 		} catch (error) {
-			if (epoch !== sessionEpoch) return;
+			if (epoch !== sessionEpoch || restoringConfiguration !== configuration) return;
 			selection = selected;
 			const failedDelivery = mailbox(selected, ctx, epoch, () => [],
 				() => delivery === failedDelivery && selection === selected);
@@ -366,12 +460,14 @@ export default function attention(pi: ExtensionAPI) {
 		label: "Heeler attention",
 		executionMode: "sequential",
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-		description: "Explicitly start, stop or inspect coordination notifications for THIS Pi conversation. Only enable for the selected lead or a worker waiting on its own handoff. Use state_dir from attention_list. Worker scope requires workstream_id and assignment_id; question_id waits for that answer. Delivery waits for Pi to be idle, including compaction/tree navigation; it never steers, aborts or approves dialogs. Same-session reload/resume restores enabled selection, forks do not; delivered terminal watches stay stopped.",
+		description: "Start, stop or inspect this Pi conversation's Heeler wake subscription. Use state_dir from attention_list. Lead start replaces the scope: give workstream_ids (or one workstream_id), or opt into store-wide observation with global: true. Scope is never inferred from a herdr workspace. Worker start requires workstream_id and assignment_id; question_id waits for that answer. Delivery waits for Pi idle. Same-session reload/resume restores the selection; forks do not.",
 		parameters: Type.Object({
 			action: Type.Union([Type.Literal("start"), Type.Literal("stop"), Type.Literal("status")]),
 			state_dir: Type.Optional(Type.String()),
 			audience: Type.Optional(Type.Union([Type.Literal("lead"), Type.Literal("worker")])),
 			workstream_id: Type.Optional(Type.String()),
+			workstream_ids: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: maxWorkstreams })),
+			global: Type.Optional(Type.Literal(true)),
 			assignment_id: Type.Optional(Type.String()),
 			question_id: Type.Optional(Type.String()),
 		}, { additionalProperties: false }),
@@ -380,15 +476,17 @@ export default function attention(pi: ExtensionAPI) {
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (signal?.aborted) throw new Error("Attention request cancelled before changes");
 			let snapshot: AttentionSnapshot | undefined;
+			if (params.action !== "status") configuration++;
 			if (params.action === "stop") stopObservation();
 			if (params.action === "start") {
 				if (!params.state_dir) throw new Error("Read attention_list and supply its store_dir");
 				const selected: WatchSelection = {
 					session_id: sessionId, watch_id: randomUUID(),
 					scope: { state_dir: params.state_dir, audience: params.audience ?? "lead",
-						workstream_id: params.workstream_id, assignment_id: params.assignment_id, question_id: params.question_id },
+						workstream_id: params.workstream_id, workstream_ids: params.workstream_ids, global: params.global,
+						assignment_id: params.assignment_id, question_id: params.question_id },
 				};
-				snapshot = await start(selected, ctx, signal);
+				snapshot = await start(selected, ctx, false, signal);
 			}
 			if (epoch !== sessionEpoch) throw new Error("Attention context was replaced");
 			const evidence = selection ? terminalState(ctx, selection) : { completed: false, pending: false };
@@ -396,9 +494,11 @@ export default function attention(pi: ExtensionAPI) {
 			const details: WatchDetails = {
 				session_id: sessionId, watch_id: selection?.watch_id,
 				active: !evidence.completed && ((current?.active ?? false) || pending), pending_delivery: pending,
-				scope: selection?.scope,
+				scope: selection?.scope, inactive_reason: inactiveReason,
 			};
-			return { content: [{ type: "text", text: JSON.stringify({ ...details, snapshot }) }], details };
+			const checkpoint: WatchCheckpoint = { action: params.action,
+				subscription: params.action === "start" && details.active ? selection : undefined };
+			return { content: [{ type: "text", text: JSON.stringify({ ...details, snapshot }) }], details: checkpoint };
 		},
 	});
 }
